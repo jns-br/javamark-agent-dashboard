@@ -1,0 +1,169 @@
+/**
+ * Shared event schema for agent sessions.
+ *
+ * Every source (Claude Code transcripts, Claude Code hooks, later OpenCode)
+ * is translated into these types, so the UI only ever deals with one shape.
+ */
+
+export type AgentSource = "claude-code" | "opencode";
+
+export interface TokenUsage {
+  /** Uncached input tokens. */
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreation: number;
+  /** Part of `output` spent on thinking, when the source reports it. */
+  thinking: number;
+}
+
+export const emptyUsage = (): TokenUsage => ({
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheCreation: 0,
+  thinking: 0,
+});
+
+export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheCreation: a.cacheCreation + b.cacheCreation,
+    thinking: a.thinking + b.thinking,
+  };
+}
+
+interface BaseEvent {
+  /** Stable id, unique within the session. */
+  id: string;
+  sessionId: string;
+  /** ISO-8601 timestamp. */
+  timestamp: string;
+  source: AgentSource;
+  /** Set for events produced inside a subagent; undefined for the main agent. */
+  agentId?: string;
+}
+
+export interface SessionStartEvent extends BaseEvent {
+  kind: "session_start";
+  cwd?: string;
+  gitBranch?: string;
+  agentVersion?: string;
+}
+
+export interface UserPromptEvent extends BaseEvent {
+  kind: "user_prompt";
+  text: string;
+}
+
+export interface AssistantMessageEvent extends BaseEvent {
+  kind: "assistant_message";
+  text: string;
+  model?: string;
+}
+
+export interface ThinkingEvent extends BaseEvent {
+  kind: "thinking";
+  text: string;
+}
+
+export interface ToolCallEvent extends BaseEvent {
+  kind: "tool_call";
+  toolUseId: string;
+  name: string;
+  input: unknown;
+  /** Text output of the tool; undefined while the call is still running. */
+  output?: string;
+  isError?: boolean;
+  /** Time between the tool request and its result. */
+  durationMs?: number;
+  completedAt?: string;
+}
+
+export type FileOperation = "create" | "edit" | "write" | "delete";
+
+export interface FileChangeEvent extends BaseEvent {
+  kind: "file_change";
+  toolUseId: string;
+  path: string;
+  operation: FileOperation;
+  linesAdded?: number;
+  linesRemoved?: number;
+}
+
+export interface SubagentEvent extends BaseEvent {
+  kind: "subagent";
+  toolUseId: string;
+  subagentType?: string;
+  description?: string;
+  prompt?: string;
+}
+
+export interface TokenUsageEvent extends BaseEvent {
+  kind: "token_usage";
+  /** API message id the usage belongs to. */
+  messageId: string;
+  model?: string;
+  usage: TokenUsage;
+}
+
+export interface SystemEvent extends BaseEvent {
+  kind: "system";
+  subtype: string;
+  text?: string;
+  durationMs?: number;
+}
+
+export type SessionEvent =
+  | SessionStartEvent
+  | UserPromptEvent
+  | AssistantMessageEvent
+  | ThinkingEvent
+  | ToolCallEvent
+  | FileChangeEvent
+  | SubagentEvent
+  | TokenUsageEvent
+  | SystemEvent;
+
+export type SessionEventKind = SessionEvent["kind"];
+
+export interface ToolStats {
+  count: number;
+  errors: number;
+  /** Sum of durations of calls with a known duration. */
+  totalDurationMs: number;
+}
+
+export interface SessionSummary {
+  id: string;
+  source: AgentSource;
+  title: string;
+  cwd?: string;
+  gitBranch?: string;
+  agentVersion?: string;
+  startedAt?: string;
+  endedAt?: string;
+  /** Wall-clock time between first and last event. */
+  durationMs?: number;
+  /** Sum of the agent's own per-turn durations, if the source reports them. */
+  activeDurationMs?: number;
+  models: string[];
+  tokens: TokenUsage;
+  tokensByModel: Record<string, TokenUsage>;
+  /** Cost as reported by the agent itself, if any. */
+  costUsd?: number;
+  toolUsage: Record<string, ToolStats>;
+  toolCallCount: number;
+  userPromptCount: number;
+  assistantMessageCount: number;
+  subagentCount: number;
+  filesChanged: string[];
+}
+
+export interface ParsedSession {
+  summary: SessionSummary;
+  /** Chronological. */
+  events: SessionEvent[];
+}
