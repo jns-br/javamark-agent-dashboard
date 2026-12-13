@@ -172,7 +172,7 @@ export function NodeDetailPanel({
             tabIndex={-1}
             className="truncate text-sm font-semibold text-zinc-100 outline-none"
             title={data?.node.sublabel ?? data?.node.label}>
-            {data?.node.kind === "file" ? data.node.sublabel : (data?.node.label ?? nodeId)}
+            {data?.node.kind === "file" ? shortPath(data.node.sublabel ?? data.node.label, data.cwd) : (data?.node.label ?? nodeId)}
           </h4>
         </div>
         <button

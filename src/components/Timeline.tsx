@@ -117,6 +117,9 @@ const FILTER_KIND: Partial<Record<SessionEvent["kind"], TimelineFilterKind>> = {
   file_change: "file",
 };
 
+/** Subagent prompts are the parent's task text, not something the user asked. */
+const filterKind = (e: SessionEvent) => (e.kind === "user_prompt" && e.agentId ? undefined : FILTER_KIND[e.kind]);
+
 export function Timeline({
   events,
   cwd,
@@ -130,7 +133,7 @@ export function Timeline({
   const start = visible.length ? Date.parse(visible[0].timestamp) : 0;
   const counts: Record<TimelineFilterKind, number> = { all: visible.length, prompt: 0, agent: 0, tool: 0, file: 0, errors: 0 };
   for (const e of visible) {
-    const k = FILTER_KIND[e.kind];
+    const k = filterKind(e);
     if (k) counts[k]++;
     if (e.kind === "tool_call" && e.isError) counts.errors++;
   }
@@ -151,7 +154,7 @@ export function Timeline({
               key={`${e.kind}:${e.id}`}
               id={`ev-${e.id}`}
               data-row
-              data-kind={FILTER_KIND[e.kind] ?? "other"}
+              data-kind={filterKind(e) ?? "other"}
               data-error={e.kind === "tool_call" && e.isError ? "" : undefined}
               className="group/row relative scroll-mt-16 py-2 transition-colors"
             >
