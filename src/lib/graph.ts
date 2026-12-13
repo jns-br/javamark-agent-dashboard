@@ -1,11 +1,12 @@
 /**
  * Turns a session's events into a flow graph: Prompt → Agent → Tools → Files,
- * with subagents as branches. Positions are precomputed; every node and edge
- * carries `appearAt` (ms since session start) so the UI can replay the build-up.
+ * with subagents as branches. Every node and edge carries `appearAt` (ms since
+ * session start) so the UI can replay the build-up. `layoutFlow` assigns positions
+ * and can collapse whole turns into one summary node to keep long sessions compact.
  */
 import type { SessionEvent } from "./schema";
 
-export type FlowNodeKind = "prompt" | "agent" | "tool" | "subagent" | "file";
+export type FlowNodeKind = "prompt" | "agent" | "tool" | "subagent" | "file" | "turn";
 
 export interface FlowNode {
   id: string;
@@ -18,6 +19,10 @@ export interface FlowNode {
   /** Updated while replaying: how many calls/messages happened up to a point in time. */
   hits: number[];
   errors: number;
+  /** Turn the node belongs to (files are shared across turns). */
+  turn?: number;
+  /** Node this one hangs off (agent → prompt, tool → agent or subagent). */
+  parent?: string;
 }
 
 export interface FlowEdge {
@@ -33,6 +38,8 @@ export interface FlowGraph {
   /** Sorted distinct appearance times, the replay steps. */
   steps: number[];
   durationMs: number;
+  /** Number of turns (prompt + agent work). */
+  turns: number;
 }
 
 const COL = { prompt: 0, agent: 300, tool: 600, subTool: 900, file: 1200 };
@@ -46,7 +53,100 @@ function shortPath(p: string, cwd?: string): string {
 }
 
 export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph {
-  return buildFlow(events, cwd).graph;
+  return layoutFlow(buildFlow(events, cwd).graph);
+}
+
+/**
+ * Assigns positions. Turns listed in `collapsed` become a single summary node
+ * (`turn:<n>`) that aggregates the activity of everything inside the turn.
+ */
+export function layoutFlow(graph: FlowGraph, collapsed: ReadonlySet<number> = new Set()): FlowGraph {
+  const rep = new Map<string, string>(); // node id → id it is drawn as
+  const summaries = new Map<number, FlowNode>();
+  const byTurn = new Map<number, FlowNode[]>();
+  const files: FlowNode[] = [];
+  for (const n of graph.nodes) {
+    if (n.turn === undefined) {
+      files.push(n);
+      rep.set(n.id, n.id);
+      continue;
+    }
+    if (!byTurn.has(n.turn)) byTurn.set(n.turn, []);
+    byTurn.get(n.turn)!.push(n);
+    if (!collapsed.has(n.turn)) {
+      rep.set(n.id, n.id);
+      continue;
+    }
+    let sum = summaries.get(n.turn);
+    if (!sum) {
+      sum = { id: `turn:${n.turn}`, kind: "turn", label: `Turn ${n.turn + 1}`, x: 0, y: 0, appearAt: n.appearAt, hits: [], errors: 0, turn: n.turn };
+      summaries.set(n.turn, sum);
+    }
+    if (n.kind === "prompt") sum.label = n.label;
+    sum.appearAt = Math.min(sum.appearAt, n.appearAt);
+    sum.hits.push(...n.hits);
+    sum.errors += n.errors;
+    rep.set(n.id, sum.id);
+  }
+
+  const out: FlowNode[] = [];
+  const pos = new Map<string, FlowNode>();
+  let y = 0;
+  for (const turn of [...byTurn.keys()].sort((a, b) => a - b)) {
+    const sum = summaries.get(turn);
+    if (sum) {
+      const members = byTurn.get(turn)!;
+      const tools = members.filter((n) => n.kind === "tool").reduce((a, n) => a + n.hits.length, 0);
+      const subs = members.filter((n) => n.kind === "subagent").length;
+      sum.sublabel = [`${tools} Tool-Call${tools === 1 ? "" : "s"}`, subs ? `${subs} Subagent${subs === 1 ? "" : "s"}` : ""]
+        .filter(Boolean)
+        .join(" · ");
+      sum.hits.sort((a, b) => a - b);
+      const placed = { ...sum, x: COL.prompt, y };
+      out.push(placed);
+      pos.set(placed.id, placed);
+      y += ROW;
+      continue;
+    }
+    const colNext = new Map<number, number>();
+    const place = (x: number, desired: number) => {
+      const yy = Math.max(desired, colNext.get(x) ?? y);
+      colNext.set(x, yy + ROW);
+      return yy;
+    };
+    for (const n of byTurn.get(turn)!) {
+      const parentY = n.parent ? pos.get(n.parent)?.y ?? y : y;
+      const x =
+        n.kind === "prompt" ? COL.prompt
+        : n.kind === "agent" ? COL.agent
+        : n.parent?.startsWith("subagent:") ? COL.subTool
+        : COL.tool;
+      const placed = { ...n, x, y: place(x, parentY) };
+      out.push(placed);
+      pos.set(placed.id, placed);
+    }
+    y = Math.max(y + ROW, ...colNext.values());
+  }
+
+  const edges = new Map<string, FlowEdge>();
+  for (const e of graph.edges) {
+    const source = rep.get(e.source) ?? e.source;
+    const target = rep.get(e.target) ?? e.target;
+    if (source === target) continue;
+    const id = `${source}->${target}`;
+    const prev = edges.get(id);
+    if (!prev || e.appearAt < prev.appearAt) edges.set(id, { id, source, target, appearAt: e.appearAt });
+  }
+
+  let fileY = 0;
+  for (const f of files) {
+    const firstIn = [...edges.values()].filter((e) => e.target === f.id).sort((a, b) => a.appearAt - b.appearAt)[0];
+    const desired = firstIn ? pos.get(firstIn.source)?.y ?? 0 : 0;
+    const placed = { ...f, x: COL.file, y: Math.max(desired, fileY) };
+    fileY = placed.y + ROW;
+    out.push(placed);
+  }
+  return { ...graph, nodes: out, edges: [...edges.values()] };
 }
 
 /** The events that make up each node (used for the node detail panel). */
@@ -65,15 +165,8 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
   const nodes = new Map<string, FlowNode>();
   const edges = new Map<string, FlowEdge>();
   const start = events.length ? Date.parse(events[0].timestamp) : 0;
-  const colNext: Record<number, number> = {};
-
-  const place = (x: number, desiredY: number) => {
-    const y = Math.max(desiredY, colNext[x] ?? 0);
-    colNext[x] = y + ROW;
-    return y;
-  };
-  const addNode = (n: Omit<FlowNode, "hits" | "errors" | "y"> & { y?: number }, desiredY: number) => {
-    const node: FlowNode = { ...n, y: n.y ?? place(n.x, desiredY), hits: [], errors: 0 };
+  const addNode = (n: Omit<FlowNode, "hits" | "errors" | "x" | "y">) => {
+    const node: FlowNode = { ...n, x: 0, y: 0, hits: [], errors: 0 };
     nodes.set(node.id, node);
     return node;
   };
@@ -91,8 +184,7 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
   const ensureAgent = (t: number) => {
     if (agent) return agent;
     turn++;
-    const y = Math.max(colNext[COL.prompt] ?? 0, colNext[COL.agent] ?? 0, colNext[COL.tool] ?? 0);
-    agent = addNode({ id: `agent:${turn}`, kind: "agent", label: "Agent", x: COL.agent, appearAt: t }, y);
+    agent = addNode({ id: `agent:${turn}`, kind: "agent", label: "Agent", appearAt: t, turn });
     return agent;
   };
 
@@ -103,14 +195,10 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
     if (!e.agentId) {
       if (e.kind === "user_prompt") {
         turn++;
-        const y = Math.max(colNext[COL.prompt] ?? 0, colNext[COL.agent] ?? 0, colNext[COL.tool] ?? 0, colNext[COL.subTool] ?? 0);
-        const prompt = addNode(
-          { id: `prompt:${turn}`, kind: "prompt", label: e.text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "Prompt", x: COL.prompt, appearAt: t },
-          y,
-        );
+        const label = e.text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "Prompt";
+        const prompt = addNode({ id: `prompt:${turn}`, kind: "prompt", label, appearAt: t, turn });
         member(prompt.id, e);
-        agent = addNode({ id: `agent:${turn}`, kind: "agent", label: "Agent", x: COL.agent, appearAt: t, y: prompt.y }, y);
-        colNext[COL.agent] = prompt.y + ROW;
+        agent = addNode({ id: `agent:${turn}`, kind: "agent", label: "Agent", appearAt: t, turn, parent: prompt.id });
         addEdge(prompt.id, agent.id, t);
         continue;
       }
@@ -126,17 +214,15 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
       }
       if (e.kind === "subagent") {
         const a = ensureAgent(t);
-        const sub = addNode(
-          {
-            id: `subagent:${e.toolUseId}`,
-            kind: "subagent",
-            label: e.subagentType ?? "Subagent",
-            sublabel: e.description,
-            x: COL.tool,
-            appearAt: t,
-          },
-          a.y,
-        );
+        const sub = addNode({
+          id: `subagent:${e.toolUseId}`,
+          kind: "subagent",
+          label: e.subagentType ?? "Subagent",
+          sublabel: e.description,
+          appearAt: t,
+          turn,
+          parent: a.id,
+        });
         toolNodeByCall.set(e.toolUseId, sub);
         member(sub.id, e);
         const call = callById.get(e.toolUseId);
@@ -149,7 +235,7 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
         if (SUBAGENT_TOOLS.has(e.name)) continue; // represented by the subagent node
         const a = ensureAgent(t);
         const id = `tool:${turn}:${e.name}`;
-        const node = nodes.get(id) ?? addNode({ id, kind: "tool", label: e.name, x: COL.tool, appearAt: t }, a.y);
+        const node = nodes.get(id) ?? addNode({ id, kind: "tool", label: e.name, appearAt: t, turn, parent: a.id });
         node.hits.push(t);
         if (e.isError) node.errors++;
         toolNodeByCall.set(e.toolUseId, node);
@@ -170,7 +256,7 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
       if (sub && e.kind === "tool_call") {
         const id = `${sub.id}:tool:${e.name}`;
         const node =
-          nodes.get(id) ?? addNode({ id, kind: "tool", label: e.name, x: COL.subTool, appearAt: t }, sub.y);
+          nodes.get(id) ?? addNode({ id, kind: "tool", label: e.name, appearAt: t, turn: sub.turn, parent: sub.id });
         node.hits.push(t);
         if (e.isError) node.errors++;
         toolNodeByCall.set(e.toolUseId, node);
@@ -188,11 +274,7 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
       const from = toolNodeByCall.get(e.toolUseId);
       const id = `file:${e.path}`;
       const node =
-        nodes.get(id) ??
-        addNode(
-          { id, kind: "file", label: shortPath(e.path, cwd), sublabel: e.path, x: COL.file, appearAt: t },
-          from?.y ?? 0,
-        );
+        nodes.get(id) ?? addNode({ id, kind: "file", label: shortPath(e.path, cwd), sublabel: e.path, appearAt: t });
       node.hits.push(t);
       member(node.id, e);
       if (from) addEdge(from.id, node.id, t);
@@ -205,6 +287,6 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
   const all = [...nodes.values()];
   const steps = [...new Set([...all.flatMap((n) => [n.appearAt, ...n.hits])])].sort((a, b) => a - b);
   const end = events.length ? Date.parse(events.at(-1)!.timestamp) - start : 0;
-  const graph: FlowGraph = { nodes: all, edges: [...edges.values()], steps, durationMs: end };
+  const graph: FlowGraph = { nodes: all, edges: [...edges.values()], steps, durationMs: end, turns: turn + 1 };
   return { graph, members };
 }

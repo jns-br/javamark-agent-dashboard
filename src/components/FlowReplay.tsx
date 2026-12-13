@@ -7,6 +7,7 @@ import {
   Controls,
   Handle,
   MarkerType,
+  MiniMap,
   Position,
   ReactFlow,
   type Edge,
@@ -16,12 +17,12 @@ import {
 } from "@xyflow/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FlowGraph, FlowNode, FlowNodeKind } from "@/lib/graph";
+import { layoutFlow, type FlowGraph, type FlowNode, type FlowNodeKind } from "@/lib/graph";
 import { formatOffset } from "@/lib/format";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { ParticleLayer, type ParticleEdge } from "./ParticleLayer";
 
-type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number; picked: boolean; wow: boolean };
+type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number; picked: boolean; wow: boolean; onCollapse?: () => void };
 type FlowRFNode = Node<NodeData, "agentNode">;
 
 const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string; icon: string; glow: string }> = {
@@ -30,6 +31,7 @@ const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string;
   tool: { ring: "border-amber-500/60", bg: "bg-amber-950/60", text: "text-amber-200", icon: "⚙", glow: "rgba(251,191,36,.55)" },
   subagent: { ring: "border-pink-500/60", bg: "bg-pink-950/60", text: "text-pink-200", icon: "⑂", glow: "rgba(244,114,182,.55)" },
   file: { ring: "border-emerald-500/60", bg: "bg-emerald-950/60", text: "text-emerald-200", icon: "▤", glow: "rgba(52,211,153,.55)" },
+  turn: { ring: "border-zinc-600 border-dashed", bg: "bg-zinc-900/80", text: "text-zinc-200", icon: "⊞", glow: "rgba(167,139,250,.45)" },
 };
 
 function AgentNode({ data }: NodeProps<FlowRFNode>) {
@@ -71,6 +73,19 @@ function AgentNode({ data }: NodeProps<FlowRFNode>) {
               </motion.span>
             )}
             {data.errors > 0 && <span className="font-mono text-[10px] text-red-400">{data.errors}✕</span>}
+            {data.onCollapse && (
+              <button
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  data.onCollapse?.();
+                }}
+                className="nodrag ml-auto rounded px-1 text-[11px] leading-none text-zinc-400 hover:bg-black/40 hover:text-zinc-100"
+                title="Turn einklappen"
+                aria-label="Turn einklappen"
+              >
+                ⊟
+              </button>
+            )}
           </div>
           {data.sublabel && data.kind !== "file" && (
             <div className="mt-0.5 truncate text-[10px] text-zinc-400">{data.sublabel}</div>
@@ -90,6 +105,7 @@ const GLOW_COLOR: Record<FlowNodeKind, string> = {
   tool: "rgba(251,191,36,0.9)",
   subagent: "rgba(244,114,182,0.9)",
   file: "rgba(52,211,153,0.9)",
+  turn: "rgba(167,139,250,0.9)",
 };
 
 /** Wow mode (particles, pulsing): remembered per browser, off for prefers-reduced-motion. */
@@ -179,7 +195,33 @@ function useFullscreen() {
 }
 const SPEEDS = [1, 2, 4, 8];
 
-export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: string }) {
+/** Long sessions start with all but the last few turns collapsed. */
+const KEEP_OPEN = 3;
+const COLLAPSE_FROM = 6;
+const defaultCollapsed = (turns: number) =>
+  new Set(turns > COLLAPSE_FROM ? Array.from({ length: turns - KEEP_OPEN }, (_, i) => i) : []);
+
+export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; sessionId: string }) {
+  const [collapsed, setCollapsed] = useState<Set<number>>(() => defaultCollapsed(rawGraph.turns));
+  // New turns arriving live: keep older ones collapsed when the session gets long.
+  const [prevTurns, setPrevTurns] = useState(rawGraph.turns);
+  if (prevTurns !== rawGraph.turns) {
+    setPrevTurns(rawGraph.turns);
+    if (rawGraph.turns > COLLAPSE_FROM) {
+      setCollapsed((c) => new Set([...c, ...Array.from({ length: Math.max(0, rawGraph.turns - KEEP_OPEN) }, (_, i) => i).filter((t) => t >= prevTurns - KEEP_OPEN)]));
+    }
+  }
+  const graph = useMemo(() => layoutFlow(rawGraph, collapsed), [rawGraph, collapsed]);
+  const toggleTurn = useCallback(
+    (turn: number) =>
+      setCollapsed((c) => {
+        const next = new Set(c);
+        if (next.has(turn)) next.delete(turn);
+        else next.add(turn);
+        return next;
+      }),
+    [],
+  );
   const last = graph.steps.length - 1;
   const [step, setStep] = useState(last);
   const [playing, setPlaying] = useState(false);
@@ -215,12 +257,20 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
           id: n.id,
           type: "agentNode",
           position: { x: n.x, y: n.y },
-          data: { ...n, visible: n.appearAt <= cursor, active, count, picked: n.id === picked, wow },
+          data: {
+            ...n,
+            visible: n.appearAt <= cursor,
+            active,
+            count,
+            picked: n.id === picked,
+            wow,
+            onCollapse: n.kind === "prompt" && n.turn !== undefined ? () => toggleTurn(n.turn!) : undefined,
+          },
           draggable: false,
           selectable: false,
         };
       }),
-    [graph.nodes, cursor, prevCursor, playing, step, last, picked, wow],
+    [graph.nodes, cursor, prevCursor, playing, step, last, picked, wow, toggleTurn],
   );
 
   // Node touched last at the current cursor: camera focus.
@@ -332,11 +382,27 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
           }}
           forceColorMode="dark"
           nodesConnectable={false}
-          onNodeClick={(_, n) => setPicked((p) => (p === n.id ? undefined : n.id))}
+          onNodeClick={(_, n) => {
+            if (n.data.kind === "turn" && n.data.turn !== undefined) {
+              toggleTurn(n.data.turn);
+              return;
+            }
+            setPicked((p) => (p === n.id ? undefined : n.id));
+          }}
           onPaneClick={() => setPicked(undefined)}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#27272a" />
           <Controls showInteractive={false} />
+          <MiniMap
+            position="bottom-right"
+            pannable
+            zoomable
+            bgColor="#09090b"
+            maskColor="rgba(9,9,11,0.7)"
+            nodeColor={(n) => GLOW_COLOR[(n.data as NodeData).kind]}
+            nodeStrokeWidth={0}
+            style={{ width: 150, height: 100, borderRadius: 8, border: "1px solid #27272a", marginBottom: 28 }}
+          />
           <FollowCamera target={focus} enabled={follow} fullscreen={isFull} />
           {wow && <ParticleLayer edges={particleEdges} />}
         </ReactFlow>
@@ -375,6 +441,19 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
           className="flex-1 accent-violet-500"
           aria-label="Replay-Position"
         />
+        {graph.turns > 1 && (
+          <button
+            onClick={() =>
+              setCollapsed((c) =>
+                c.size >= graph.turns ? new Set() : new Set(Array.from({ length: graph.turns }, (_, i) => i)),
+              )
+            }
+            className="rounded px-2 py-0.5 text-[10px] text-zinc-400 hover:text-zinc-200"
+            title="Alle Turns ein- oder ausklappen"
+          >
+            {collapsed.size >= graph.turns ? "⊞ alle" : "⊟ alle"}
+          </button>
+        )}
         <button
           onClick={() => setWow(!wow)}
           disabled={reducedMotion}

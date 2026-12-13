@@ -6,7 +6,7 @@ import { formatDuration, formatTokens, toolInputSummary } from "@/lib/format";
 
 type State = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; data: NodeDetails };
 
-const KIND_TITLE = { prompt: "Prompt", agent: "Agent", tool: "Tool", subagent: "Subagent", file: "Datei" } as const;
+const KIND_TITLE = { prompt: "Prompt", agent: "Agent", tool: "Tool", subagent: "Subagent", file: "Datei", turn: "Turn" } as const;
 
 function Block({ label, children, tone = "zinc" }: { label: string; children: React.ReactNode; tone?: string }) {
   return (

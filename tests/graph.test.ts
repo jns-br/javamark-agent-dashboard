@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSession } from "@/lib/claude/parser";
-import { buildFlowGraph, flowNodeEvents } from "@/lib/graph";
+import { buildFlowGraph, flowNodeEvents, layoutFlow } from "@/lib/graph";
 import { nodeDetails } from "@/lib/node-details";
 
 const fixture = (n: string) => readFileSync(path.join(__dirname, "fixtures", n), "utf8");
@@ -64,5 +64,22 @@ describe("flowNodeEvents / nodeDetails", () => {
     const agent = await nodeDetails(session.events, "agent:1", "/tmp/demo");
     expect(agent?.tokens?.output).toBeGreaterThan(0);
     expect(await nodeDetails(session.events, "nope")).toBeUndefined();
+  });
+});
+
+describe("layoutFlow", () => {
+  it("collapses a turn into one summary node and reroutes its edges", () => {
+    const collapsed = layoutFlow(graph, new Set([1]));
+    const sum = collapsed.nodes.find((n) => n.id === "turn:1");
+    expect(sum).toMatchObject({ kind: "turn", label: "Add a greeting to hello.ts" });
+    expect(sum?.sublabel).toContain("Tool-Calls");
+    expect(collapsed.nodes.some((n) => n.id === "tool:1:Bash")).toBe(false);
+    expect(collapsed.edges.some((e) => e.source === "turn:1" && e.target === "file:/tmp/demo/hello.ts")).toBe(true);
+    expect(collapsed.edges.every((e) => e.source !== e.target)).toBe(true);
+  });
+
+  it("makes collapsed graphs shorter", () => {
+    const height = (g: typeof graph) => Math.max(...g.nodes.filter((n) => n.kind !== "file").map((n) => n.y));
+    expect(height(layoutFlow(graph, new Set([0, 1])))).toBeLessThan(height(graph));
   });
 });
