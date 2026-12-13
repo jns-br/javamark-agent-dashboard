@@ -241,7 +241,8 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
     if (line.type === "user") {
       if (line.isMeta) continue;
       if (typeof content === "string") {
-        if (content.trim()) events.push({ ...base, id: lineId, kind: "user_prompt", text: content });
+        const ev = userTextEvent(base, lineId, content);
+        if (ev) events.push(ev);
         continue;
       }
       const texts: string[] = [];
@@ -285,9 +286,8 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
           events.push(change);
         }
       }
-      if (texts.length) {
-        events.push({ ...base, id: lineId, kind: "user_prompt", text: texts.join("\n") });
-      }
+      const ev = texts.length ? userTextEvent(base, lineId, texts.join("\n")) : undefined;
+      if (ev) events.push(ev);
       continue;
     }
 
@@ -361,6 +361,28 @@ export function sortEvents<T extends { timestamp: string }>(events: T[]): T[] {
     .map((e, i) => ({ e, i, t: Date.parse(e.timestamp) }))
     .sort((a, b) => a.t - b.t || a.i - b.i)
     .map((x) => x.e);
+}
+
+/** Envelopes that Claude Code injects as user lines but that nobody typed. */
+const MACHINE_ENVELOPES = /^<(task-notification|local-command-stdout|local-command-stderr|bash-stdout|bash-stderr)\b/;
+
+export const stripSystemReminders = (text: string) =>
+  text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+
+/**
+ * User-line text becomes a prompt only if a person wrote it: injected
+ * system reminders are dropped, machine notifications become system events.
+ */
+function userTextEvent(
+  base: { sessionId: string; timestamp: string; source: SessionEvent["source"]; agentId?: string },
+  id: string,
+  raw: string,
+): SessionEvent | undefined {
+  const text = stripSystemReminders(raw);
+  if (!text) return undefined;
+  const m = MACHINE_ENVELOPES.exec(text);
+  if (m) return { ...base, id, kind: "system", subtype: m[1], text: promptTitle(text, 200) };
+  return { ...base, id, kind: "user_prompt", text };
 }
 
 /**

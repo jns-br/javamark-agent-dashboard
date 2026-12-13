@@ -1,0 +1,74 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+export type TimelineFilterKind = "all" | "prompt" | "agent" | "tool" | "file" | "errors";
+
+const CHIPS: { key: TimelineFilterKind; label: string; dot?: string }[] = [
+  { key: "all", label: "All" },
+  { key: "prompt", label: "Prompts", dot: "bg-sky-400" },
+  { key: "agent", label: "Replies", dot: "bg-violet-400" },
+  { key: "tool", label: "Tool calls", dot: "bg-amber-400" },
+  { key: "file", label: "File changes", dot: "bg-emerald-400" },
+  { key: "errors", label: "Failed", dot: "bg-red-400" },
+];
+
+/**
+ * Filter chips for the server-rendered timeline. Rows carry data-kind / data-error;
+ * the filter only toggles a data attribute, CSS does the hiding (see globals.css).
+ * "#timeline-errors" in the URL selects the error filter.
+ */
+export function TimelineFilter({ counts, children }: { counts: Record<TimelineFilterKind, number>; children: React.ReactNode }) {
+  const [filter, setFilter] = useState<TimelineFilterKind>("all");
+
+  useEffect(() => {
+    const fromHash = () => {
+      if (window.location.hash === "#timeline-errors") {
+        setFilter("errors");
+        document.getElementById("timeline")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+    return () => window.removeEventListener("hashchange", fromHash);
+  }, []);
+
+  return (
+    <div id="timeline" className="scroll-mt-4">
+      <div id="timeline-errors" className="sticky top-0 z-10 -mx-2 mb-3 flex flex-wrap items-center gap-1.5 bg-zinc-950/90 px-2 py-2 backdrop-blur">
+        <h3 className="mr-2 text-sm font-semibold text-zinc-200">Timeline</h3>
+        {CHIPS.filter((c) => c.key === "all" || counts[c.key] > 0).map((c) => (
+          <button
+            key={c.key}
+            onClick={() => {
+              setFilter(c.key);
+              if (window.location.hash) history.replaceState(null, "", window.location.pathname + window.location.search);
+            }}
+            aria-pressed={filter === c.key}
+            className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors ${
+              filter === c.key ? "bg-zinc-100 text-zinc-900" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+            }`}
+          >
+            {c.dot && <span className={`h-1.5 w-1.5 rounded-full ${c.dot}`} />}
+            {c.label}
+            <span className={`font-mono ${filter === c.key ? "text-zinc-600" : "text-zinc-400"}`}>{counts[c.key]}</span>
+          </button>
+        ))}
+      </div>
+      <div data-timeline-filter={filter}>{children}</div>
+    </div>
+  );
+}
+
+/** Row action: select the matching node in the flow graph. */
+export function ShowInGraph({ eventId }: { eventId: string }) {
+  return (
+    <button
+      onClick={() => window.dispatchEvent(new CustomEvent("show-in-graph", { detail: eventId }))}
+      className="shrink-0 rounded px-1.5 text-[11px] text-zinc-400 opacity-0 transition-opacity hover:text-violet-300 focus:opacity-100 group-hover/row:opacity-100"
+      title="Show this step in the flow graph"
+    >
+      graph ↑
+    </button>
+  );
+}

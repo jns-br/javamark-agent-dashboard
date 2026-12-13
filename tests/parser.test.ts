@@ -191,3 +191,29 @@ describe("file diffs", () => {
     expect(changes[1]).toMatchObject({ diff: "@@ -0,0 +1,2 @@\n+a\n+b", linesAdded: 2, linesRemoved: 0 });
   });
 });
+
+describe("user lines that nobody typed", () => {
+  const line = (content: unknown, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "user", uuid: `u-${Math.random()}`, timestamp: "2026-01-01T10:00:00.000Z", sessionId: "s", message: { role: "user", content }, ...extra });
+
+  it("turns task notifications into system events, not prompts", () => {
+    const { events } = parseTranscript(
+      line("<task-notification><task-id>t1</task-id><status>completed</status></task-notification>"),
+      { sessionId: "s" },
+    );
+    expect(events.map((e) => e.kind)).toEqual(["system"]);
+    expect((events[0] as { subtype: string }).subtype).toBe("task-notification");
+  });
+
+  it("drops prompts that consist only of system reminders and strips them from real prompts", () => {
+    const { events } = parseTranscript(
+      [
+        line("<system-reminder>injected context</system-reminder>"),
+        line([{ type: "text", text: "<system-reminder>ctx</system-reminder>\nfix the failing test" }]),
+      ].join("\n"),
+      { sessionId: "s" },
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: "user_prompt", text: "fix the failing test" });
+  });
+});

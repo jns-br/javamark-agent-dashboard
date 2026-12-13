@@ -14,13 +14,13 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "javamark agent dashboard",
-  description: "Was macht mein Coding Agent? Sessions, Tokens, Tools und Replay.",
+  description: "What is my coding agent doing? Sessions, tokens, tools and replay for Claude Code.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
-      lang="de"
+      lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased font-sans`}
     >
       <body className="h-full overflow-hidden">{children}</body>

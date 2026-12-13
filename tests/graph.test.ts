@@ -72,7 +72,7 @@ describe("layoutFlow", () => {
     const collapsed = layoutFlow(graph, new Set([1]));
     const sum = collapsed.nodes.find((n) => n.id === "turn:1");
     expect(sum).toMatchObject({ kind: "turn", label: "Add a greeting to hello.ts" });
-    expect(sum?.sublabel).toContain("Tool-Calls");
+    expect(sum?.sublabel).toContain("tool calls");
     expect(collapsed.nodes.some((n) => n.id === "tool:1:Bash")).toBe(false);
     expect(collapsed.edges.some((e) => e.source === "turn:1" && e.target === "file:/tmp/demo/hello.ts")).toBe(true);
     expect(collapsed.edges.every((e) => e.source !== e.target)).toBe(true);

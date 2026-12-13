@@ -16,26 +16,42 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, use, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { layoutFlow, type FlowGraph, type FlowNode, type FlowNodeKind } from "@/lib/graph";
-import { formatOffset } from "@/lib/format";
-import { NodeDetailPanel } from "./NodeDetailPanel";
+import { formatClock } from "@/lib/format";
+import { KIND_TITLE, NodeDetailPanel } from "./NodeDetailPanel";
 import { ParticleLayer, type ParticleEdge } from "./ParticleLayer";
 
-type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number; picked: boolean; wow: boolean; onCollapse?: () => void };
+type NodeData = Record<string, unknown> &
+  FlowNode & {
+    visible: boolean;
+    active: boolean;
+    count: number;
+    picked: boolean;
+    wow: boolean;
+    canCollapse: boolean;
+  };
 type FlowRFNode = Node<NodeData, "agentNode">;
 
-const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string; icon: string; glow: string }> = {
-  prompt: { ring: "border-sky-500/60", bg: "bg-sky-950/70", text: "text-sky-200", icon: "❯", glow: "rgba(56,189,248,.55)" },
-  agent: { ring: "border-violet-500/60", bg: "bg-violet-950/70", text: "text-violet-200", icon: "✦", glow: "rgba(167,139,250,.55)" },
-  tool: { ring: "border-amber-500/60", bg: "bg-amber-950/60", text: "text-amber-200", icon: "⚙", glow: "rgba(251,191,36,.55)" },
-  subagent: { ring: "border-pink-500/60", bg: "bg-pink-950/60", text: "text-pink-200", icon: "⑂", glow: "rgba(244,114,182,.55)" },
-  file: { ring: "border-emerald-500/60", bg: "bg-emerald-950/60", text: "text-emerald-200", icon: "▤", glow: "rgba(52,211,153,.55)" },
-  turn: { ring: "border-zinc-600 border-dashed", bg: "bg-zinc-900/80", text: "text-zinc-200", icon: "⊞", glow: "rgba(167,139,250,.45)" },
+export const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string; icon: string; glow: string; dot: string }> = {
+  prompt: { ring: "border-sky-500/60", bg: "bg-sky-950/70", text: "text-sky-200", icon: "❯", glow: "rgba(56,189,248,.55)", dot: "bg-sky-400" },
+  agent: { ring: "border-violet-500/60", bg: "bg-violet-950/70", text: "text-violet-200", icon: "✦", glow: "rgba(167,139,250,.55)", dot: "bg-violet-400" },
+  tool: { ring: "border-amber-500/60", bg: "bg-amber-950/60", text: "text-amber-200", icon: "⚙", glow: "rgba(251,191,36,.55)", dot: "bg-amber-400" },
+  subagent: { ring: "border-pink-500/60", bg: "bg-pink-950/60", text: "text-pink-200", icon: "⑂", glow: "rgba(244,114,182,.55)", dot: "bg-pink-400" },
+  file: { ring: "border-emerald-500/60", bg: "bg-emerald-950/60", text: "text-emerald-200", icon: "▤", glow: "rgba(52,211,153,.55)", dot: "bg-emerald-400" },
+  turn: { ring: "border-zinc-600 border-dashed", bg: "bg-zinc-900/80", text: "text-zinc-200", icon: "⊞", glow: "rgba(167,139,250,.45)", dot: "bg-zinc-500" },
 };
 
-function AgentNode({ data }: NodeProps<FlowRFNode>) {
+/** Node actions come from context so node objects stay plain, cacheable data. */
+const NodeActions = createContext<{ pick: (n: FlowNode) => void; toggleTurn: (turn: number) => void }>({
+  pick: () => {},
+  toggleTurn: () => {},
+});
+
+const AgentNode = memo(function AgentNode({ data }: NodeProps<FlowRFNode>) {
   const st = KIND_STYLE[data.kind];
+  const actions = use(NodeActions);
+  const name = `${KIND_TITLE[data.kind]}: ${data.kind === "file" ? (data.sublabel ?? data.label) : data.label}`;
   return (
     <AnimatePresence>
       {data.visible && (
@@ -53,49 +69,67 @@ function AgentNode({ data }: NodeProps<FlowRFNode>) {
               ? { scale: { duration: 1.1, repeat: Infinity, ease: "easeInOut" }, default: { type: "spring", stiffness: 320, damping: 24 } }
               : { type: "spring", stiffness: 320, damping: 24 }
           }
-          className={`w-56 cursor-pointer rounded-xl border ${st.ring} ${st.bg} px-3 py-2 backdrop-blur transition-[outline] ${
+          role="button"
+          tabIndex={0}
+          data-node-id={data.id}
+          aria-label={data.kind === "turn" ? `${data.label}, collapsed. Press Enter to expand.` : name}
+          aria-pressed={data.kind === "turn" ? undefined : data.picked}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              actions.pick(data);
+            }
+          }}
+          className={`w-56 cursor-pointer rounded-xl border ${st.ring} ${st.bg} px-3 py-2 backdrop-blur transition-[outline] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 ${
             data.picked ? "outline outline-2 outline-offset-2 outline-white/80" : "hover:outline hover:outline-1 hover:outline-white/30"
           }`}
           title={data.sublabel ?? data.label}
         >
           <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-zinc-500" />
           <div className="flex items-center gap-2">
-            <span className={`${st.text} text-sm`}>{st.icon}</span>
+            <span className={`${st.text} text-sm`} aria-hidden>
+              {st.icon}
+            </span>
             <span className={`truncate text-xs font-semibold ${st.text}`}>{data.label}</span>
             {data.count > 1 && (
               <motion.span
                 key={data.count}
                 initial={{ scale: 1.6 }}
                 animate={{ scale: 1 }}
-                className="ml-auto rounded-full bg-black/40 px-1.5 font-mono text-[10px] text-zinc-200"
+                className="ml-auto rounded-full bg-black/40 px-1.5 font-mono text-[11px] text-zinc-200"
+                title={`${data.count} times`}
               >
                 ×{data.count}
               </motion.span>
             )}
-            {data.errors > 0 && <span className="font-mono text-[10px] text-red-400">{data.errors}✕</span>}
-            {data.onCollapse && (
+            {data.errors > 0 && (
+              <span className="rounded bg-red-500/20 px-1 font-mono text-[11px] text-red-300" title={`${data.errors} failed`}>
+                {data.errors} failed
+              </span>
+            )}
+            {data.canCollapse && (
               <button
                 onClick={(ev) => {
                   ev.stopPropagation();
-                  data.onCollapse?.();
+                  if (data.turn !== undefined) actions.toggleTurn(data.turn);
                 }}
-                className="nodrag ml-auto rounded px-1 text-[11px] leading-none text-zinc-400 hover:bg-black/40 hover:text-zinc-100"
-                title="Turn einklappen"
-                aria-label="Turn einklappen"
+                onKeyDown={(ev) => ev.stopPropagation()}
+                className="nodrag ml-auto rounded px-1 text-xs leading-none text-zinc-400 hover:bg-black/40 hover:text-zinc-100"
+                title="Collapse this turn"
+                aria-label="Collapse this turn"
               >
                 ⊟
               </button>
             )}
           </div>
-          {data.sublabel && data.kind !== "file" && (
-            <div className="mt-0.5 truncate text-[10px] text-zinc-400">{data.sublabel}</div>
-          )}
+          {data.sublabel && data.kind !== "file" && <div className="mt-0.5 truncate text-[11px] text-zinc-300">{data.sublabel}</div>}
           <Handle type="source" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-zinc-500" />
         </motion.div>
       )}
     </AnimatePresence>
   );
-}
+});
 
 const nodeTypes = { agentNode: AgentNode };
 
@@ -108,7 +142,7 @@ const GLOW_COLOR: Record<FlowNodeKind, string> = {
   turn: "rgba(167,139,250,0.9)",
 };
 
-/** Wow mode (particles, pulsing): remembered per browser, off for prefers-reduced-motion. */
+/** Effects (particles, pulsing): remembered per browser, off for prefers-reduced-motion. */
 function useWowMode(): [boolean, (v: boolean) => void, boolean] {
   const [state, setState] = useState<{ wow: boolean; reduced: boolean }>({ wow: false, reduced: false });
   useEffect(() => {
@@ -128,34 +162,86 @@ function useWowMode(): [boolean, (v: boolean) => void, boolean] {
   return [state.wow, set, state.reduced];
 }
 
-/** Keeps the most recently touched node in view (follows the replay). */
-function FollowCamera({
+/**
+ * Camera. While following, the viewport glides toward a goal with an exponential
+ * ease in one requestAnimationFrame loop (no overlapping viewport animations), and
+ * the goal only moves when the active node leaves a comfortable inner area, so the
+ * camera doesn't chase every single event. Otherwise it shows the whole graph
+ * (on load, on fullscreen changes and when a replay ends).
+ */
+function Camera({
   target,
-  enabled,
+  follow,
   fullscreen,
+  overview,
+  center,
+  box,
 }: {
   target?: { x: number; y: number };
-  enabled: boolean;
+  follow: boolean;
   fullscreen: boolean;
+  overview: number;
+  center?: { x: number; y: number; nonce: number };
+  box: RefObject<HTMLDivElement | null>;
 }) {
-  const { setCenter, fitView } = useReactFlow();
-  const x = target?.x;
+  const { setViewport, getViewport, fitView } = useReactFlow();
+  const goal = useRef<{ x: number; y: number; zoom: number } | null>(null);
   const y = target?.y;
+
   useEffect(() => {
-    if (!enabled || x === undefined || y === undefined) return;
-    void setCenter(Math.max(x, 450) + 112, y + 24, { zoom: fullscreen ? 0.9 : 0.75, duration: 450 });
-  }, [enabled, x, y, setCenter, fullscreen]);
-  // Entering/leaving fullscreen without follow: show the whole graph in the new size.
-  const first = useRef(true);
+    if (!follow || y === undefined || !box.current) return;
+    const w = box.current.clientWidth;
+    const h = box.current.clientHeight;
+    // Fixed horizontal framing of the columns (prompt … files), only y follows.
+    const zoom = Math.max(0.7, Math.min(fullscreen ? 1 : 0.9, w / 1450));
+    const cx = 712;
+    const cy = y + 24;
+    const ref = goal.current ?? getViewport();
+    const sx = cx * ref.zoom + ref.x;
+    const sy = cy * ref.zoom + ref.y;
+    const comfortable =
+      Math.abs(ref.zoom - zoom) < 0.01 && sx > w * 0.15 && sx < w * 0.8 && sy > h * 0.22 && sy < h * 0.72;
+    if (!comfortable) goal.current = { zoom, x: w * 0.5 - cx * zoom, y: h * 0.45 - cy * zoom };
+  }, [follow, y, fullscreen, box, getViewport]);
+
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
+    if (!follow) {
+      goal.current = null;
       return;
     }
-    if (enabled) return;
-    const id = setTimeout(() => void fitView({ padding: 0.1, duration: 350 }), 60);
+    let raf = 0;
+    let last = performance.now();
+    const loop = (t: number) => {
+      const dt = Math.min(64, t - last);
+      last = t;
+      const g = goal.current;
+      if (g) {
+        const v = getViewport();
+        const k = 1 - Math.exp(-dt / 180);
+        const next = { x: v.x + (g.x - v.x) * k, y: v.y + (g.y - v.y) * k, zoom: v.zoom + (g.zoom - v.zoom) * k };
+        const done = Math.abs(g.x - next.x) < 0.5 && Math.abs(g.y - next.y) < 0.5 && Math.abs(g.zoom - next.zoom) < 0.001;
+        void setViewport(done ? g : next);
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [follow, getViewport, setViewport]);
+
+  useEffect(() => {
+    if (follow) return;
+    const id = setTimeout(() => void fitView({ padding: 0.08, maxZoom: 1, duration: 350 }), 60);
     return () => clearTimeout(id);
-  }, [fullscreen, enabled, fitView]);
+  }, [fullscreen, follow, overview, fitView]);
+
+  useEffect(() => {
+    if (!center) return;
+    // Leave room for the detail panel on the right.
+    void setViewport(
+      { zoom: 1, x: (box.current?.clientWidth ?? 1200) / 2 - (center.x + 312), y: (box.current?.clientHeight ?? 540) / 2 - (center.y + 24) },
+      { duration: 450 },
+    );
+  }, [center, setViewport, box]);
   return null;
 }
 
@@ -194,12 +280,79 @@ function useFullscreen() {
   return { ref, active: native || overlay, overlay, toggle, exitOverlay };
 }
 const SPEEDS = [1, 2, 4, 8];
+const NONE = new Set<number>();
 
 /** Long sessions start with all but the last few turns collapsed. */
 const KEEP_OPEN = 3;
 const COLLAPSE_FROM = 6;
 const defaultCollapsed = (turns: number) =>
   new Set(turns > COLLAPSE_FROM ? Array.from({ length: turns - KEEP_OPEN }, (_, i) => i) : []);
+
+const SHORTCUTS: [string, string][] = [
+  ["Space", "Play / pause"],
+  ["← →", "Previous / next step"],
+  ["⇧ ← →", "Previous / next turn"],
+  ["1 – 4", "Speed 1× / 2× / 4× / 8×"],
+  ["C", "Camera follows activity"],
+  ["W", "Effects on / off"],
+  ["F", "Fullscreen"],
+  ["Enter", "Open the focused node"],
+  ["Esc", "Close details, leave fullscreen"],
+  ["J  K", "Next / previous session"],
+];
+
+function HelpPopover({ onClose }: { onClose: () => void }) {
+  return (
+    <div
+      role="dialog"
+      aria-label="Legend and keyboard shortcuts"
+      className="absolute bottom-12 right-3 z-30 w-80 rounded-xl border border-zinc-700 bg-zinc-950/95 p-4 text-xs text-zinc-300 shadow-2xl backdrop-blur"
+    >
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-semibold text-zinc-100">How to read the graph</span>
+        <button onClick={onClose} className="rounded px-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100" aria-label="Close help">
+          ✕
+        </button>
+      </div>
+      <ul className="space-y-1">
+        {(["prompt", "agent", "tool", "subagent", "file", "turn"] as const).map((k) => (
+          <li key={k} className="flex items-center gap-2">
+            <span className={`w-4 text-center ${KIND_STYLE[k].text}`}>{KIND_STYLE[k].icon}</span>
+            <span className="w-16 font-semibold text-zinc-100">{KIND_TITLE[k]}</span>
+            <span className="text-zinc-400">
+              {
+                {
+                  prompt: "what you asked",
+                  agent: "the model working on it",
+                  tool: "tool calls, grouped by tool",
+                  subagent: "a delegated subagent",
+                  file: "files read or changed",
+                  turn: "a collapsed turn, click to expand",
+                }[k]
+              }
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-zinc-400">
+        <span className="font-mono text-zinc-200">×9</span> = called 9 times,{" "}
+        <span className="text-red-300">1 failed</span> = failed calls.
+      </p>
+      <div className="mt-3 mb-1 font-semibold text-zinc-100">Keyboard</div>
+      <dl className="grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-1">
+        {SHORTCUTS.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="font-mono text-zinc-100">{k}</dt>
+            <dd className="text-zinc-400">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+const ctl = (on: boolean) =>
+  `min-h-7 rounded-md px-2 text-xs transition-colors ${on ? "bg-zinc-700 text-zinc-50" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`;
 
 export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; sessionId: string }) {
   const [collapsed, setCollapsed] = useState<Set<number>>(() => defaultCollapsed(rawGraph.turns));
@@ -211,7 +364,6 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
       setCollapsed((c) => new Set([...c, ...Array.from({ length: Math.max(0, rawGraph.turns - KEEP_OPEN) }, (_, i) => i).filter((t) => t >= prevTurns - KEEP_OPEN)]));
     }
   }
-  const graph = useMemo(() => layoutFlow(rawGraph, collapsed), [rawGraph, collapsed]);
   const toggleTurn = useCallback(
     (turn: number) =>
       setCollapsed((c) => {
@@ -222,12 +374,22 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
       }),
     [],
   );
-  const last = graph.steps.length - 1;
+
+  // Replay steps don't depend on the layout, so the cursor is computed from the raw graph.
+  const last = rawGraph.steps.length - 1;
   const [step, setStep] = useState(last);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(2);
   const [picked, setPicked] = useState<string>();
-  const [wow, setWow, reducedMotion] = useWowMode();
+  const [help, setHelp] = useState(false);
+  const [wowSetting, setWow, reducedMotion] = useWowMode();
+  const [follow, setFollow] = useState(false);
+  const [followHint, setFollowHint] = useState(false);
+  const [overview, setOverview] = useState(0);
+  const [center, setCenterOn] = useState<{ id: string; nonce: number }>();
+  const { ref: fsRef, active: isFull, overlay, toggle: toggleFullscreen, exitOverlay } = useFullscreen();
+  const returnFocus = useRef<string | undefined>(undefined);
+  const boxRef = useRef<HTMLDivElement>(null);
 
   // Keep showing the newest state when live updates add steps, unless replaying.
   const [prevLast, setPrevLast] = useState(last);
@@ -236,78 +398,226 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
     if (!playing && step === prevLast) setStep(last);
   }
 
+  const cursor = rawGraph.steps[Math.max(0, step)] ?? 0;
+  const prevCursor = rawGraph.steps[Math.max(0, step - 1)] ?? -1;
+
+  // Turn start times, for turn-wise stepping and for collapsing behind the playhead.
+  const turnStarts = useMemo(() => {
+    const starts: number[] = [];
+    for (const n of rawGraph.nodes) if (n.kind === "prompt" && n.turn !== undefined) starts[n.turn] = n.appearAt;
+    return starts;
+  }, [rawGraph.nodes]);
+
+  // Replay mode (playing, paused or scrubbing before the end) uses one fully
+  // expanded layout for the whole session: nodes only fade in, nothing moves.
+  // Collapsed turns are for the overview at the newest state.
+  const replaying = playing || step < last;
+  const graph = useMemo(() => layoutFlow(rawGraph, replaying ? NONE : collapsed), [rawGraph, replaying, collapsed]);
+  const wow = wowSetting && (playing || isFull);
+
+  const startPlay = useCallback(() => {
+    if (step >= last) setStep(0);
+    setFollow(true);
+    setFollowHint(false);
+    setPlaying(true);
+  }, [step, last]);
+  const stopPlay = useCallback(() => setPlaying(false), []);
+
   useEffect(() => {
     if (!playing) return;
     const id = setTimeout(() => {
       setStep(Math.min(last, step + 1));
-      if (step + 1 >= last) setPlaying(false);
+      if (step + 1 >= last) {
+        setPlaying(false);
+        setFollow(false);
+        setOverview((o) => o + 1);
+      }
     }, 450 / speed);
     return () => clearTimeout(id);
   }, [playing, step, last, speed]);
 
-  const cursor = graph.steps[Math.max(0, step)] ?? 0;
-  const prevCursor = graph.steps[Math.max(0, step - 1)] ?? -1;
-
-  const nodes: FlowRFNode[] = useMemo(
-    () =>
-      graph.nodes.map((n) => {
-        const count = n.hits.filter((h) => h <= cursor).length;
-        const active = playing || step < last ? n.appearAt === cursor || n.hits.some((h) => h > prevCursor && h <= cursor) : false;
-        return {
-          id: n.id,
-          type: "agentNode",
-          position: { x: n.x, y: n.y },
-          data: {
-            ...n,
-            visible: n.appearAt <= cursor,
-            active,
-            count,
-            picked: n.id === picked,
-            wow,
-            onCollapse: n.kind === "prompt" && n.turn !== undefined ? () => toggleTurn(n.turn!) : undefined,
-          },
-          draggable: false,
-          selectable: false,
-        };
-      }),
-    [graph.nodes, cursor, prevCursor, playing, step, last, picked, wow, toggleTurn],
+  const pick = useCallback((id: string | undefined) => {
+    if (id) returnFocus.current = id;
+    setPicked((p) => (p === id ? undefined : id));
+  }, []);
+  const actions = useMemo(
+    () => ({
+      pick: (n: FlowNode) => (n.kind === "turn" && n.turn !== undefined ? toggleTurn(n.turn) : pick(n.id)),
+      toggleTurn,
+    }),
+    [pick, toggleTurn],
   );
+  const closePanel = useCallback(() => {
+    setPicked(undefined);
+    const id = returnFocus.current;
+    if (id) setTimeout(() => document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`)?.focus(), 0);
+  }, []);
 
-  // Node touched last at the current cursor: camera focus.
+  // Per tick only the nodes whose state changed get a new object, so React Flow and
+  // the memoized AgentNode skip everything else.
+  const [cache] = useState(() => new Map<string, { src: FlowNode; key: string; node: FlowRFNode }>());
+  const nodes: FlowRFNode[] = useMemo(() => {
+    const out = graph.nodes.map((n) => {
+      const count = n.hits.filter((h) => h <= cursor).length;
+      const active = playing || step < last ? n.appearAt === cursor || n.hits.some((h) => h > prevCursor && h <= cursor) : false;
+      const visible = n.appearAt <= cursor;
+      const isPicked = n.id === picked;
+      const canCollapse = n.kind === "prompt" && n.turn !== undefined && !replaying;
+      const key = `${visible}|${active}|${count}|${isPicked}|${wow}|${canCollapse}`;
+      const hit = cache.get(n.id);
+      if (hit && hit.src === n && hit.key === key) return hit.node;
+      const node: FlowRFNode = {
+        id: n.id,
+        type: "agentNode",
+        position: { x: n.x, y: n.y },
+        data: {
+          ...n,
+          visible,
+          active,
+          count,
+          picked: isPicked,
+          wow,
+          canCollapse,
+        },
+        draggable: false,
+        selectable: false,
+        focusable: false,
+      };
+      cache.set(n.id, { src: n, key, node });
+      return node;
+    });
+    return out;
+  }, [cache, graph.nodes, cursor, prevCursor, playing, step, last, picked, wow, replaying]);
+
+  // Camera focus: the lowest visible node of the turn that was touched last. The
+  // layout grows downward in time, so this point only moves down during a replay
+  // and the camera never swings back and forth between nodes of one turn. File
+  // nodes are shared across turns and don't count.
   const focus = useMemo(() => {
-    let best: FlowNode | undefined;
-    let bestT = -1;
+    let latest: FlowNode | undefined;
+    let latestT = -1;
     for (const n of graph.nodes) {
-      const t = Math.max(n.appearAt <= cursor ? n.appearAt : -1, ...n.hits.filter((h) => h <= cursor));
-      if (t > bestT || (t === bestT && best && n.x > best.x)) {
-        best = n;
-        bestT = t;
+      if (n.kind === "file" || n.appearAt > cursor) continue;
+      const t = Math.max(n.appearAt, ...n.hits.filter((h) => h <= cursor));
+      if (t >= latestT) {
+        latest = n;
+        latestT = t;
       }
     }
-    return best;
+    if (!latest) return undefined;
+    let low = latest;
+    for (const n of graph.nodes) {
+      if (n.kind !== "file" && n.turn === latest.turn && n.appearAt <= cursor && n.y > low.y) low = n;
+    }
+    return low;
   }, [graph.nodes, cursor]);
-  const [follow, setFollow] = useState(true);
-  const { ref: fsRef, active: isFull, overlay, toggle: toggleFullscreen, exitOverlay } = useFullscreen();
 
-  // F toggles fullscreen, Esc leaves the overlay fallback (native fullscreen handles Esc itself).
+  const centerTarget = useMemo(() => {
+    if (!center) return undefined;
+    const n = graph.nodes.find((x) => x.id === center.id);
+    return n ? { x: n.x, y: n.y, nonce: center.nonce } : undefined;
+  }, [center, graph.nodes]);
+
+  const stepToTurn = useCallback(
+    (dir: 1 | -1) => {
+      const target = dir > 0 ? turnStarts.find((s) => s !== undefined && s > cursor) : [...turnStarts].reverse().find((s) => s !== undefined && s < cursor);
+      if (target === undefined) {
+        setStep(dir > 0 ? last : 0);
+        return;
+      }
+      const i = rawGraph.steps.indexOf(target);
+      if (i >= 0) setStep(i);
+    },
+    [turnStarts, cursor, rawGraph.steps, last],
+  );
+
+  // Keyboard shortcuts (see SHORTCUTS).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       const typing = t && (t.isContentEditable || ["TEXTAREA", "SELECT"].includes(t.tagName) ||
         (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range"));
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "f" || e.key === "F") {
-        e.preventDefault();
-        void toggleFullscreen();
-      } else if (e.key === "Escape") {
-        // Esc closes the detail panel first, then the overlay fallback.
-        if (picked) setPicked(undefined);
-        else if (overlay) exitOverlay();
+      const onControl = t && (["BUTTON", "A", "SUMMARY"].includes(t.tagName) || t.getAttribute("role") === "button");
+      const range = t?.tagName === "INPUT";
+      switch (e.key) {
+        case "f":
+        case "F":
+          e.preventDefault();
+          void toggleFullscreen();
+          break;
+        case "Escape":
+          if (help) setHelp(false);
+          else if (picked) closePanel();
+          else if (overlay) exitOverlay();
+          break;
+        case " ":
+          if (onControl) return;
+          e.preventDefault();
+          if (playing) stopPlay();
+          else startPlay();
+          break;
+        case "ArrowLeft":
+        case "ArrowRight": {
+          if (range && !e.shiftKey) return; // the slider handles plain arrows itself
+          e.preventDefault();
+          setPlaying(false);
+          const dir = e.key === "ArrowRight" ? 1 : -1;
+          if (e.shiftKey) stepToTurn(dir);
+          else setStep((s) => Math.max(0, Math.min(last, s + dir)));
+          break;
+        }
+        case "1":
+        case "2":
+        case "3":
+        case "4":
+          setSpeed(SPEEDS[Number(e.key) - 1]);
+          break;
+        case "c":
+        case "C":
+          setFollow((f) => !f);
+          setFollowHint(false);
+          break;
+        case "w":
+        case "W":
+          if (!reducedMotion) setWow(!wowSetting);
+          break;
+        case "?":
+          setHelp((h) => !h);
+          break;
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggleFullscreen, exitOverlay, overlay, picked]);
+  }, [toggleFullscreen, exitOverlay, overlay, picked, help, playing, startPlay, stopPlay, stepToTurn, last, reducedMotion, setWow, wowSetting, closePanel]);
+
+  // "graph ↑" in the timeline: show the step's node, expanded and selected.
+  const eventNodes = rawGraph.eventNodes;
+  useEffect(() => {
+    const onShow = (e: Event) => {
+      const nodeId = eventNodes?.[(e as CustomEvent<string>).detail];
+      if (!nodeId) return;
+      const node = rawGraph.nodes.find((n) => n.id === nodeId);
+      if (node?.turn !== undefined) {
+        const turn = node.turn;
+        setCollapsed((c) => {
+          if (!c.has(turn)) return c;
+          const next = new Set(c);
+          next.delete(turn);
+          return next;
+        });
+      }
+      setPlaying(false);
+      setFollow(false);
+      setStep(last);
+      returnFocus.current = nodeId;
+      setPicked(nodeId);
+      setCenterOn((c) => ({ id: nodeId, nonce: (c?.nonce ?? 0) + 1 }));
+      fsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    window.addEventListener("show-in-graph", onShow);
+    return () => window.removeEventListener("show-in-graph", onShow);
+  }, [eventNodes, rawGraph.nodes, last, fsRef]);
 
   const jumpToTimeline = useCallback(
     async (eventId: string) => {
@@ -315,7 +625,8 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
       setTimeout(() => {
         const el = document.getElementById(`ev-${eventId}`);
         if (!el) return;
-        el.closest("details")?.setAttribute("open", "");
+        el.closest("[data-timeline-filter]")?.setAttribute("data-timeline-filter", "all");
+        el.querySelector("details")?.setAttribute("open", "");
         el.scrollIntoView({ behavior: "smooth", block: "start" });
         el.classList.add("bg-violet-500/10");
         setTimeout(() => el.classList.remove("bg-violet-500/10"), 2000);
@@ -353,81 +664,77 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
     });
   }, [wow, nodes, edges]);
 
-  if (!graph.nodes.length) return <p className="text-sm text-zinc-500">Noch keine Aktivität.</p>;
+  if (!rawGraph.nodes.length) return <p className="text-sm text-zinc-400">No activity yet.</p>;
 
   return (
+    <NodeActions value={actions}>
     <div
       ref={fsRef}
-      className={`flex flex-col overflow-hidden bg-zinc-950 ${
+      className={`flex scroll-mt-4 flex-col overflow-hidden bg-zinc-950 ${
         isFull ? "h-full w-full" : "rounded-xl border border-zinc-800"
       } ${overlay ? "fixed inset-0 z-50 h-screen w-screen" : ""}`}
     >
-      <div className={`relative ${isFull ? "min-h-0 flex-1" : "h-[520px]"}`}>
-        <button
-          onClick={() => void toggleFullscreen()}
-          className="absolute right-3 top-3 z-10 rounded-md border border-zinc-700 bg-zinc-900/80 px-2 py-1 text-xs text-zinc-300 backdrop-blur hover:bg-zinc-800 hover:text-zinc-100"
-          title={isFull ? "Vollbild beenden (F / Esc)" : "Vollbild (F)"}
-          aria-label={isFull ? "Vollbild beenden" : "Vollbild"}
-        >
-          {isFull ? "⤡ Beenden" : "⤢ Vollbild"}
-        </button>
+      <div ref={boxRef} className={`relative ${isFull ? "min-h-0 flex-1" : "h-[540px]"}`}>
         <ReactFlow<FlowRFNode, Edge>
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
           minZoom={0.1}
-          panOnScroll
+          fitView
+          fitViewOptions={{ padding: 0.08, maxZoom: 1 }}
+          // Embedded: the wheel scrolls the page; pinch or ⌘/Ctrl+wheel zooms.
+          panOnScroll={isFull}
+          zoomOnScroll={isFull}
+          preventScrolling={isFull}
           onMoveStart={(e) => {
-            if (e) setFollow(false); // user interaction (not programmatic)
+            if (!e) return; // programmatic
+            if (follow && playing) setFollowHint(true);
+            setFollow(false);
           }}
           forceColorMode="dark"
           nodesConnectable={false}
-          onNodeClick={(_, n) => {
-            if (n.data.kind === "turn" && n.data.turn !== undefined) {
-              toggleTurn(n.data.turn);
-              return;
-            }
-            setPicked((p) => (p === n.id ? undefined : n.id));
-          }}
+          nodesFocusable={false}
+          onNodeClick={(_, n) => actions.pick(n.data)}
           onPaneClick={() => setPicked(undefined)}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#27272a" />
           <Controls showInteractive={false} />
-          <MiniMap
-            position="bottom-right"
-            pannable
-            zoomable
-            bgColor="#09090b"
-            maskColor="rgba(9,9,11,0.7)"
-            nodeColor={(n) => GLOW_COLOR[(n.data as NodeData).kind]}
-            nodeStrokeWidth={0}
-            style={{ width: 150, height: 100, borderRadius: 8, border: "1px solid #27272a", marginBottom: 28 }}
-          />
-          <FollowCamera target={focus} enabled={follow} fullscreen={isFull} />
+          {isFull && (
+            <MiniMap
+              position="bottom-right"
+              pannable
+              zoomable
+              bgColor="#09090b"
+              maskColor="rgba(9,9,11,0.7)"
+              nodeColor={(n) => GLOW_COLOR[(n.data as NodeData).kind]}
+              nodeStrokeWidth={0}
+              style={{ width: 150, height: 100, borderRadius: 8, border: "1px solid #27272a", marginBottom: 28 }}
+            />
+          )}
+          <Camera target={focus} follow={follow} fullscreen={isFull} overview={overview} center={centerTarget} box={boxRef} />
           {wow && <ParticleLayer edges={particleEdges} />}
         </ReactFlow>
-        {picked && (
-          <NodeDetailPanel
-            sessionId={sessionId}
-            nodeId={picked}
-            onClose={() => setPicked(undefined)}
-            onJump={jumpToTimeline}
-          />
-        )}
-      </div>
-      <div className="flex items-center gap-3 border-t border-zinc-800 px-4 py-2.5">
-        <button
-          onClick={() => {
-            if (playing) setPlaying(false);
-            else {
-              if (step >= last) setStep(0);
+        {followHint && !follow && (
+          <button
+            onClick={() => {
               setFollow(true);
-              setPlaying(true);
-            }
-          }}
-          className="rounded-md bg-violet-500/20 px-3 py-1 text-xs font-semibold text-violet-200 hover:bg-violet-500/30"
+              setFollowHint(false);
+            }}
+            className="absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-zinc-700 bg-zinc-900/90 px-3 py-1 text-xs text-zinc-200 backdrop-blur hover:bg-zinc-800"
+          >
+            Camera free · press <kbd className="font-mono text-zinc-50">C</kbd> to follow again
+          </button>
+        )}
+        {picked && <NodeDetailPanel sessionId={sessionId} nodeId={picked} onClose={closePanel} onJump={jumpToTimeline} />}
+        {help && <HelpPopover onClose={() => setHelp(false)} />}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-zinc-800 px-4 py-2.5">
+        <button
+          onClick={() => (playing ? stopPlay() : startPlay())}
+          className="min-h-7 rounded-md bg-violet-500/20 px-3 text-xs font-semibold text-violet-100 hover:bg-violet-500/30"
+          title="Play / pause (Space)"
         >
-          {playing ? "❚❚ Pause" : step >= last ? "▶ Replay" : "▶ Weiter"}
+          {playing ? "❚❚ Pause" : step >= last ? "▶ Replay" : "▶ Resume"}
         </button>
         <input
           type="range"
@@ -438,54 +745,67 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
             setPlaying(false);
             setStep(Number(e.target.value));
           }}
-          className="flex-1 accent-violet-500"
-          aria-label="Replay-Position"
+          className="min-w-40 flex-1 accent-violet-500"
+          aria-label="Replay position"
+          aria-valuetext={`Step ${step + 1} of ${last + 1}, ${formatClock(cursor)}`}
         />
-        {graph.turns > 1 && (
-          <button
-            onClick={() =>
-              setCollapsed((c) =>
-                c.size >= graph.turns ? new Set() : new Set(Array.from({ length: graph.turns }, (_, i) => i)),
-              )
-            }
-            className="rounded px-2 py-0.5 text-[10px] text-zinc-400 hover:text-zinc-200"
-            title="Alle Turns ein- oder ausklappen"
-          >
-            {collapsed.size >= graph.turns ? "⊞ alle" : "⊟ alle"}
-          </button>
-        )}
-        <button
-          onClick={() => setWow(!wow)}
-          disabled={reducedMotion}
-          className={`rounded px-2 py-0.5 text-[10px] disabled:opacity-40 ${wow ? "bg-violet-500/30 text-violet-100" : "text-zinc-500 hover:text-zinc-300"}`}
-          title={reducedMotion ? "Deaktiviert: System bevorzugt reduzierte Bewegung" : "Wow-Modus: Partikel und Puls"}
-        >
-          ✦ wow
-        </button>
-        <button
-          onClick={() => setFollow((f) => !f)}
-          className={`rounded px-2 py-0.5 text-[10px] ${follow ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
-          title="Kamera folgt der Aktivität"
-        >
-          ◎ folgen
-        </button>
-        <span className="w-28 text-right font-mono text-[11px] text-zinc-400">
-          {formatOffset(cursor)} / {formatOffset(graph.durationMs)}
+        <span className="whitespace-nowrap font-mono text-xs tabular-nums text-zinc-300">
+          {formatClock(cursor)} <span className="text-zinc-500">/</span> {formatClock(rawGraph.durationMs)}
+          <span className="ml-2 text-zinc-400">
+            step {step + 1}/{last + 1}
+          </span>
         </span>
-        <div className="flex gap-1">
-          {SPEEDS.map((s) => (
-            <button
-              key={s}
-              onClick={() => setSpeed(s)}
-              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                s === speed ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
-              }`}
-            >
+        <div className="flex items-center gap-0.5" role="group" aria-label="Replay speed">
+          {SPEEDS.map((s, i) => (
+            <button key={s} onClick={() => setSpeed(s)} aria-pressed={s === speed} className={`${ctl(s === speed)} font-mono`} title={`Speed ${s}× (${i + 1})`}>
               {s}×
             </button>
           ))}
         </div>
+        <span className="h-4 w-px bg-zinc-800" aria-hidden />
+        {rawGraph.turns > 1 && !replaying && (
+          <button
+            onClick={() =>
+              setCollapsed((c) => (c.size >= rawGraph.turns ? new Set() : new Set(Array.from({ length: rawGraph.turns }, (_, i) => i))))
+            }
+            className={ctl(false)}
+          >
+            {collapsed.size >= rawGraph.turns ? "⊞ Expand turns" : "⊟ Collapse turns"}
+          </button>
+        )}
+        <button
+          onClick={() => {
+            setFollow((f) => !f);
+            setFollowHint(false);
+          }}
+          aria-pressed={follow}
+          className={ctl(follow)}
+          title="Camera follows the activity (C)"
+        >
+          ◎ Follow
+        </button>
+        <button
+          onClick={() => setWow(!wowSetting)}
+          disabled={reducedMotion}
+          aria-pressed={wowSetting}
+          className={`${ctl(wowSetting)} disabled:opacity-40`}
+          title={reducedMotion ? "Off: your system prefers reduced motion" : "Particles and pulse while playing and in fullscreen (W)"}
+        >
+          ✦ Effects
+        </button>
+        <button
+          onClick={() => void toggleFullscreen()}
+          aria-pressed={isFull}
+          className={ctl(isFull)}
+          title={isFull ? "Leave fullscreen (F / Esc)" : "Fullscreen (F)"}
+        >
+          {isFull ? "⤡ Exit" : "⤢ Fullscreen"}
+        </button>
+        <button onClick={() => setHelp((h) => !h)} aria-pressed={help} aria-label="Legend and shortcuts" className={`${ctl(help)} w-7`} title="Legend and shortcuts (?)">
+          ?
+        </button>
       </div>
     </div>
+    </NodeActions>
   );
 }

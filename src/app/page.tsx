@@ -6,6 +6,7 @@ import { SessionOverview } from "@/components/SessionOverview";
 import { Timeline } from "@/components/Timeline";
 import { LiveBadge, LiveUpdates } from "@/components/LiveUpdates";
 import { FlowReplay } from "@/components/FlowReplay";
+import { SessionHotkeys } from "@/components/SessionHotkeys";
 import { buildFlowGraph } from "@/lib/graph";
 
 type SearchParams = PageProps<"/">["searchParams"];
@@ -21,8 +22,11 @@ async function Sidebar({ searchParams }: { searchParams: SearchParams }) {
   const { sessions, selectedId } = await selectedFrom(searchParams);
   return (
     <>
-      <p className="px-4 pt-2 text-xs text-zinc-500">{sessions.length} Claude Code Sessions</p>
+      <p className="px-4 pt-2 text-xs text-zinc-400">
+        {sessions.length} Claude Code sessions · <kbd className="font-mono">J</kbd>/<kbd className="font-mono">K</kbd> to switch
+      </p>
       <SessionList sessions={sessions} selectedId={selectedId} />
+      <SessionHotkeys ids={sessions.map((x) => x.id)} selectedId={selectedId} />
     </>
   );
 }
@@ -31,63 +35,77 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
   const { selectedId } = await selectedFrom(searchParams);
   const session = selectedId ? await getSession(selectedId) : undefined;
   if (!session) {
-    return <div className="grid h-full place-items-center text-zinc-500">Keine Session ausgewählt.</div>;
+    return (
+      <div className="grid h-full place-items-center p-8 text-center text-zinc-400">
+        <div className="max-w-md space-y-2">
+          <p className="text-lg font-semibold text-zinc-100">No session selected</p>
+          <p>Pick a session on the left. New Claude Code sessions appear there as soon as the agent writes its transcript.</p>
+        </div>
+      </div>
+    );
   }
   const s = session.summary;
+  const graph = buildFlowGraph(session.events, s.cwd);
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-8 py-6">
+    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-8">
       <header>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
           {session.live && <LiveBadge />}
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">{projectName(s.cwd)}</span>
           {s.gitBranch && <span className="font-mono">⎇ {s.gitBranch}</span>}
           <span>{formatDate(s.startedAt)}</span>
           {s.models.length > 0 && <span>· {s.models.join(", ")}</span>}
           {s.agentVersion && <span>· Claude Code {s.agentVersion}</span>}
+          <span className="font-mono text-zinc-500" title={`Session ${s.id}`}>
+            · {s.id.slice(0, 8)}
+          </span>
         </div>
         <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-50">{s.title}</h2>
-        <p className="mt-1 font-mono text-xs text-zinc-600">{s.id}</p>
       </header>
       <section>
-        <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">
-          Flow · Prompt → Agent → Tools → Dateien
+        <h3 className="mb-3 flex flex-wrap items-center gap-x-2 text-sm font-semibold text-zinc-200">
+          Flow
+          <span className="text-xs font-normal text-zinc-400">
+            <span className="text-sky-300">❯ Prompt</span> → <span className="text-violet-300">✦ Agent</span> →{" "}
+            <span className="text-amber-300">⚙ Tools</span> / <span className="text-pink-300">⑂ Subagents</span> →{" "}
+            <span className="text-emerald-300">▤ Files</span> · click a node for details
+          </span>
         </h3>
-        <FlowReplay key={s.id} sessionId={s.id} graph={buildFlowGraph(session.events, s.cwd)} />
+        <FlowReplay key={s.id} sessionId={s.id} graph={graph} />
       </section>
       <SessionOverview s={s} />
       <section>
-        <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">Timeline</h3>
-        <Timeline events={session.events} />
+        <Timeline events={session.events} cwd={s.cwd} eventNodes={graph.eventNodes} />
       </section>
     </div>
   );
 }
 
 const Loading = ({ label }: { label: string }) => (
-  <div className="animate-pulse p-6 text-sm text-zinc-600">{label}</div>
+  <div className="animate-pulse p-6 text-sm text-zinc-400">{label}</div>
 );
 
 export default function Home({ searchParams }: PageProps<"/">) {
   return (
-    <div className="flex h-screen">
-      <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
+    <div className="flex h-screen flex-col md:flex-row">
+      <aside className="flex max-h-[38vh] shrink-0 flex-col border-b border-zinc-800 bg-zinc-950 md:max-h-none md:w-80 md:border-b-0 md:border-r">
         <header className="border-b border-zinc-800 px-4 py-4">
           <h1 className="text-lg font-semibold tracking-tight">
             <span className="text-zinc-500">javamark</span> agent<span className="text-violet-400">·</span>dashboard
           </h1>
-          <p className="text-xs text-zinc-500">Was macht mein Coding Agent?</p>
+          <p className="text-xs text-zinc-400">What is my coding agent doing?</p>
           <div className="mt-2">
             <LiveUpdates />
           </div>
         </header>
         <div className="flex-1 overflow-y-auto">
-          <Suspense fallback={<Loading label="Sessions werden geladen…" />}>
+          <Suspense fallback={<Loading label="Loading sessions…" />}>
             <Sidebar searchParams={searchParams} />
           </Suspense>
         </div>
       </aside>
-      <main className="flex-1 overflow-y-auto">
-        <Suspense fallback={<Loading label="Session wird geladen…" />}>
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <Suspense fallback={<Loading label="Loading session…" />}>
           <Detail searchParams={searchParams} />
         </Suspense>
       </main>

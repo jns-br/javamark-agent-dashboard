@@ -35,10 +35,10 @@ export function LiveUpdates({ throttleMs = 1500 }: { throttleMs?: number }) {
 
   const color = state === "open" ? "bg-emerald-400" : state === "error" ? "bg-red-500" : "bg-amber-400";
   return (
-    <span className="flex items-center gap-1.5 text-[11px] text-zinc-500" title="Live-Verbindung zum Server">
-      <span className={`h-1.5 w-1.5 rounded-full ${color} ${state === "open" ? "animate-pulse" : ""}`} />
-      {state === "open" ? "live verbunden" : state === "error" ? "getrennt" : "verbinde…"}
-      {lastUpdate && <span className="text-zinc-600">· {new Date(lastUpdate).toLocaleTimeString("de-DE")}</span>}
+    <span className="flex items-center gap-1.5 text-[11px] text-zinc-400" title="Live connection to the dashboard server">
+      <span className={`h-1.5 w-1.5 rounded-full ${color} ${state === "open" ? "motion-safe:animate-pulse" : ""}`} />
+      {state === "open" ? "live" : state === "error" ? "disconnected" : "connecting…"}
+      {lastUpdate && <span className="text-zinc-500">· updated {new Date(lastUpdate).toLocaleTimeString("en-GB")}</span>}
     </span>
   );
 }
@@ -47,7 +47,7 @@ export function LiveBadge() {
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
       <span className="relative flex h-1.5 w-1.5">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+        <span className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full bg-emerald-400 opacity-75" />
         <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
       </span>
       live

@@ -1,17 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { NodeDetails, DetailEvent } from "@/lib/node-details";
-import { formatDuration, formatTokens, toolInputSummary } from "@/lib/format";
+import { formatDuration, formatTokens, shortPath, toolInputSummary } from "@/lib/format";
 
 type State = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; data: NodeDetails };
 
-const KIND_TITLE = { prompt: "Prompt", agent: "Agent", tool: "Tool", subagent: "Subagent", file: "Datei", turn: "Turn" } as const;
+export const KIND_TITLE = { prompt: "Prompt", agent: "Agent", tool: "Tool", subagent: "Subagent", file: "File", turn: "Turn" } as const;
 
-function Block({ label, children, tone = "zinc" }: { label: string; children: React.ReactNode; tone?: string }) {
+// Static class names: Tailwind cannot see dynamically built ones.
+const TONE = {
+  zinc: "text-zinc-400",
+  sky: "text-sky-400",
+  violet: "text-violet-400",
+  pink: "text-pink-400",
+  emerald: "text-emerald-400",
+} as const;
+
+function Block({ label, children, tone = "zinc" }: { label?: string; children: React.ReactNode; tone?: keyof typeof TONE }) {
   return (
     <div className="space-y-1">
-      <div className={`text-[10px] font-semibold uppercase tracking-wide text-${tone}-400`}>{label}</div>
+      {label && <div className={`text-[11px] font-semibold uppercase tracking-wide ${TONE[tone]}`}>{label}</div>}
       {children}
     </div>
   );
@@ -27,43 +36,43 @@ const Pre = ({ children, error }: { children: React.ReactNode; error?: boolean }
   </pre>
 );
 
-function EventItem({ e, onJump }: { e: DetailEvent; onJump: (id: string) => void }) {
+function EventItem({ e, onJump, single, cwd }: { e: DetailEvent; onJump: (id: string) => void; single: boolean; cwd?: string }) {
   const jump = (
-    <button onClick={() => onJump(e.id)} className="text-[10px] text-zinc-500 hover:text-violet-300">
-      in Timeline ↗
+    <button onClick={() => onJump(e.id)} className="text-[11px] text-zinc-400 hover:text-violet-300">
+      in timeline ↓
     </button>
   );
   switch (e.kind) {
     case "user_prompt":
       return (
-        <Block label="Prompt" tone="sky">
+        <Block label={single ? undefined : "Prompt"} tone="sky">
           <Pre>{e.text}</Pre>
           {jump}
         </Block>
       );
     case "assistant_message":
       return (
-        <Block label="Antwort" tone="violet">
+        <Block label="Reply" tone="violet">
           <p className="whitespace-pre-wrap text-sm text-zinc-200">{e.text}</p>
           {jump}
         </Block>
       );
     case "thinking":
       return (
-        <details className="text-sm text-zinc-500">
-          <summary className="cursor-pointer text-[10px] font-semibold uppercase tracking-wide">Denkschritt</summary>
+        <details className="text-sm text-zinc-400">
+          <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide">Thinking</summary>
           <p className="mt-1 whitespace-pre-wrap italic">{e.text}</p>
         </details>
       );
     case "tool_call":
       return (
-        <details className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5" open={false}>
+        <details className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5" open={single}>
           <summary className="flex cursor-pointer items-baseline gap-2 text-xs">
             <span className="font-mono font-semibold text-amber-200">{e.name}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-zinc-400">{toolInputSummary(e.input)}</span>
-            <span className="shrink-0 font-mono text-zinc-500">
-              {e.isError && <span className="mr-1 text-red-400">Fehler</span>}
-              {e.output === undefined ? "läuft…" : formatDuration(e.durationMs)}
+            <span className="min-w-0 flex-1 truncate font-mono text-zinc-400">{shortPath(toolInputSummary(e.input), cwd)}</span>
+            <span className="shrink-0 font-mono text-zinc-400">
+              {e.isError && <span className="mr-1 rounded bg-red-500/15 px-1 text-red-300">failed</span>}
+              {e.output === undefined ? "running…" : formatDuration(e.durationMs)}
             </span>
           </summary>
           <div className="mt-2 space-y-2">
@@ -72,7 +81,7 @@ function EventItem({ e, onJump }: { e: DetailEvent; onJump: (id: string) => void
             </Block>
             {e.output !== undefined && (
               <Block label="Output">
-                <Pre error={e.isError}>{e.output || "(keine Ausgabe)"}</Pre>
+                <Pre error={e.isError}>{e.output || "(no output)"}</Pre>
               </Block>
             )}
             {jump}
@@ -81,7 +90,7 @@ function EventItem({ e, onJump }: { e: DetailEvent; onJump: (id: string) => void
       );
     case "subagent":
       return (
-        <Block label={`Auftrag · ${e.subagentType ?? "Subagent"}`} tone="pink">
+        <Block label={`Task · ${e.subagentType ?? "subagent"}`} tone="pink">
           {e.description && <p className="text-sm text-pink-100">{e.description}</p>}
           {e.prompt && <Pre>{e.prompt}</Pre>}
         </Block>
@@ -95,7 +104,7 @@ function EventItem({ e, onJump }: { e: DetailEvent; onJump: (id: string) => void
               dangerouslySetInnerHTML={{ __html: e.diffHtml }}
             />
           ) : (
-            <p className="text-xs text-zinc-500">Kein Diff verfügbar.</p>
+            <p className="text-xs text-zinc-400">No diff available.</p>
           )}
           {jump}
         </Block>
@@ -116,6 +125,9 @@ export function NodeDetailPanel({
   onClose: () => void;
   onJump: (eventId: string) => void;
 }) {
+  const [attempt, setAttempt] = useState(0);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => headingRef.current?.focus(), [nodeId]);
   const [state, setState] = useState<State>({ status: "loading" });
   const [prevKey, setPrevKey] = useState(`${sessionId}/${nodeId}`);
   if (prevKey !== `${sessionId}/${nodeId}`) {
@@ -135,7 +147,7 @@ export function NodeDetailPanel({
         if (err.name !== "AbortError") setState({ status: "error", message: err.message });
       });
     return () => ctrl.abort();
-  }, [sessionId, nodeId]);
+  }, [sessionId, nodeId, attempt]);
 
   const data = state.status === "ok" ? state.data : undefined;
   const calls = data?.events.filter((e) => e.kind === "tool_call") ?? [];
@@ -143,62 +155,90 @@ export function NodeDetailPanel({
   const isSub = data?.node.kind === "subagent";
 
   return (
-    <aside className="absolute inset-y-0 right-0 z-20 flex w-[min(440px,90%)] flex-col border-l border-zinc-800 bg-zinc-950/95 shadow-2xl backdrop-blur">
+    <aside
+      role="complementary"
+      aria-labelledby="node-detail-title"
+      className="absolute inset-y-0 right-0 z-20 flex w-[min(440px,90%)] flex-col border-l border-zinc-800 bg-zinc-950/95 shadow-2xl backdrop-blur">
       <header className="flex items-start gap-2 border-b border-zinc-800 px-4 py-3">
         <div className="min-w-0 flex-1">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
             {data ? KIND_TITLE[data.node.kind] : "…"}
             {data && data.node.hits.length > 1 && ` · ${data.node.hits.length}×`}
-            {data && data.node.errors > 0 && <span className="text-red-400"> · {data.node.errors} Fehler</span>}
+            {data && data.node.errors > 0 && <span className="text-red-300"> · {data.node.errors} failed</span>}
           </div>
-          <h4 className="truncate text-sm font-semibold text-zinc-100" title={data?.node.sublabel ?? data?.node.label}>
+          <h4
+            id="node-detail-title"
+            ref={headingRef}
+            tabIndex={-1}
+            className="truncate text-sm font-semibold text-zinc-100 outline-none"
+            title={data?.node.sublabel ?? data?.node.label}>
             {data?.node.kind === "file" ? data.node.sublabel : (data?.node.label ?? nodeId)}
           </h4>
         </div>
         <button
           onClick={onClose}
           className="rounded px-2 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-          aria-label="Details schließen"
-          title="Schließen (Esc)"
+          aria-label="Close details"
+          title="Close (Esc)"
         >
           ✕
         </button>
       </header>
       <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
-        {state.status === "loading" && <p className="animate-pulse text-sm text-zinc-500">Lade Details…</p>}
-        {state.status === "error" && <p className="text-sm text-red-400">Fehler: {state.message}</p>}
+        {state.status === "loading" && <p className="animate-pulse text-sm text-zinc-400">Loading details…</p>}
+        {state.status === "error" && (
+          <div className="space-y-2 text-sm">
+            <p className="text-zinc-200">Couldn&apos;t load the details for this node.</p>
+            <p className="font-mono text-xs text-zinc-400">{state.message}</p>
+            <button
+              onClick={() => {
+                setState({ status: "loading" });
+                setAttempt((a) => a + 1);
+              }}
+              className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs text-zinc-100 hover:bg-zinc-700"
+            >
+              Try again
+            </button>
+          </div>
+        )}
         {data?.tokens && (
           <div className="grid grid-cols-4 gap-2 text-center font-mono text-[11px]">
             {(
               [
                 ["Input", data.tokens.input],
                 ["Output", data.tokens.output],
-                ["Cache r", data.tokens.cacheRead],
-                ["Cache w", data.tokens.cacheCreation],
+                ["Cache read", data.tokens.cacheRead],
+                ["Cache write", data.tokens.cacheCreation],
               ] as const
             ).map(([l, v]) => (
               <div key={l} className="rounded-md bg-zinc-900 px-1 py-1.5">
                 <div className="text-zinc-100">{formatTokens(v)}</div>
-                <div className="text-[9px] text-zinc-500">{l}</div>
+                <div className="text-[10px] text-zinc-400">{l}</div>
               </div>
             ))}
           </div>
         )}
         {data && !isSub && calls.length > 1 && (
-          <p className="text-xs text-zinc-500">
-            {calls.length} Aufrufe · {formatDuration(calls.reduce((a, c) => a + (c.kind === "tool_call" ? c.durationMs ?? 0 : 0), 0))} gesamt
+          <p className="text-xs text-zinc-400">
+            {calls.length} calls · {formatDuration(calls.reduce((a, c) => a + (c.kind === "tool_call" ? c.durationMs ?? 0 : 0), 0))} total
           </p>
         )}
         {data?.events.map((e) =>
           isSub && e.kind === "tool_call" ? (
-            <Block key={e.id} label="Ergebnis" tone="pink">
-              <Pre error={e.isError}>{e.output ?? "läuft…"}</Pre>
+            <Block key={e.id} label="Result" tone="pink">
+              <Pre error={e.isError}>{e.output ?? "running…"}</Pre>
             </Block>
           ) : (
-            <EventItem key={`${e.kind}:${e.id}`} e={e} onJump={onJump} />
+            <EventItem
+              key={`${e.kind}:${e.id}`}
+              e={e}
+              onJump={onJump}
+              single={data.events.length === 1 || (data.node.kind === "tool" && calls.length === 1)}
+              cwd={data.cwd}
+            />
           ),
         )}
-        {data && data.events.length === 0 && <p className="text-sm text-zinc-500">Keine Details.</p>}
+        {data && data.events.length === 0 && <p className="text-sm text-zinc-400">No details.</p>}
       </div>
     </aside>
   );

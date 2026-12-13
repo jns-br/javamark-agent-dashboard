@@ -40,6 +40,8 @@ export interface FlowGraph {
   durationMs: number;
   /** Number of turns (prompt + agent work). */
   turns: number;
+  /** Event id -> node that shows it (for "show in graph" from the timeline). */
+  eventNodes?: Record<string, string>;
 }
 
 const COL = { prompt: 0, agent: 300, tool: 600, subTool: 900, file: 1200 };
@@ -53,7 +55,10 @@ function shortPath(p: string, cwd?: string): string {
 }
 
 export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph {
-  return layoutFlow(buildFlow(events, cwd).graph);
+  const { graph, members } = buildFlow(events, cwd);
+  const eventNodes: Record<string, string> = {};
+  for (const [nodeId, list] of members) for (const e of list) eventNodes[e.id] ??= nodeId;
+  return { ...layoutFlow(graph), eventNodes };
 }
 
 /**
@@ -98,7 +103,7 @@ export function layoutFlow(graph: FlowGraph, collapsed: ReadonlySet<number> = ne
       const members = byTurn.get(turn)!;
       const tools = members.filter((n) => n.kind === "tool").reduce((a, n) => a + n.hits.length, 0);
       const subs = members.filter((n) => n.kind === "subagent").length;
-      sum.sublabel = [`${tools} Tool-Call${tools === 1 ? "" : "s"}`, subs ? `${subs} Subagent${subs === 1 ? "" : "s"}` : ""]
+      sum.sublabel = [`${tools} tool call${tools === 1 ? "" : "s"}`, subs ? `${subs} subagent${subs === 1 ? "" : "s"}` : ""]
         .filter(Boolean)
         .join(" · ");
       sum.hits.sort((a, b) => a - b);
@@ -282,7 +287,7 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
   }
 
   for (const n of nodes.values()) {
-    if (n.kind === "agent") n.sublabel = `${n.hits.length} Antwort${n.hits.length === 1 ? "" : "en"}`;
+    if (n.kind === "agent") n.sublabel = `${n.hits.length} repl${n.hits.length === 1 ? "y" : "ies"}`;
   }
   const all = [...nodes.values()];
   const steps = [...new Set([...all.flatMap((n) => [n.appearAt, ...n.hits])])].sort((a, b) => a - b);

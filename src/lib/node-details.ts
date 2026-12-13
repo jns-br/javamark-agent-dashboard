@@ -12,6 +12,7 @@ export interface NodeDetails {
   node: FlowNode;
   events: DetailEvent[];
   tokens?: TokenUsage;
+  cwd?: string;
 }
 
 /** Everything that was processed in one flow node, with long texts clipped and diffs highlighted. */
@@ -53,5 +54,5 @@ export async function nodeDetails(
         out.push(e);
     }
   }
-  return { node, events: out, tokens };
+  return { node, events: out, tokens, cwd };
 }
