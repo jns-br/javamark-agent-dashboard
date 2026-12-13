@@ -1,0 +1,239 @@
+"use client";
+
+import "@xyflow/react/dist/style.css";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+  useReactFlow,
+} from "@xyflow/react";
+import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useMemo, useState } from "react";
+import type { FlowGraph, FlowNode, FlowNodeKind } from "@/lib/graph";
+import { formatOffset } from "@/lib/format";
+
+type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number };
+type FlowRFNode = Node<NodeData, "agentNode">;
+
+const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string; icon: string; glow: string }> = {
+  prompt: { ring: "border-sky-500/60", bg: "bg-sky-950/70", text: "text-sky-200", icon: "❯", glow: "rgba(56,189,248,.55)" },
+  agent: { ring: "border-violet-500/60", bg: "bg-violet-950/70", text: "text-violet-200", icon: "✦", glow: "rgba(167,139,250,.55)" },
+  tool: { ring: "border-amber-500/60", bg: "bg-amber-950/60", text: "text-amber-200", icon: "⚙", glow: "rgba(251,191,36,.55)" },
+  subagent: { ring: "border-pink-500/60", bg: "bg-pink-950/60", text: "text-pink-200", icon: "⑂", glow: "rgba(244,114,182,.55)" },
+  file: { ring: "border-emerald-500/60", bg: "bg-emerald-950/60", text: "text-emerald-200", icon: "▤", glow: "rgba(52,211,153,.55)" },
+};
+
+function AgentNode({ data }: NodeProps<FlowRFNode>) {
+  const st = KIND_STYLE[data.kind];
+  return (
+    <AnimatePresence>
+      {data.visible && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.6, y: 8 }}
+          animate={{
+            opacity: 1,
+            scale: 1,
+            y: 0,
+            boxShadow: data.active ? `0 0 28px 4px ${st.glow}` : "0 0 0 0 rgba(0,0,0,0)",
+          }}
+          exit={{ opacity: 0, scale: 0.6 }}
+          transition={{ type: "spring", stiffness: 320, damping: 24 }}
+          className={`w-56 rounded-xl border ${st.ring} ${st.bg} px-3 py-2 backdrop-blur`}
+          title={data.sublabel ?? data.label}
+        >
+          <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-zinc-500" />
+          <div className="flex items-center gap-2">
+            <span className={`${st.text} text-sm`}>{st.icon}</span>
+            <span className={`truncate text-xs font-semibold ${st.text}`}>{data.label}</span>
+            {data.count > 1 && (
+              <motion.span
+                key={data.count}
+                initial={{ scale: 1.6 }}
+                animate={{ scale: 1 }}
+                className="ml-auto rounded-full bg-black/40 px-1.5 font-mono text-[10px] text-zinc-200"
+              >
+                ×{data.count}
+              </motion.span>
+            )}
+            {data.errors > 0 && <span className="font-mono text-[10px] text-red-400">{data.errors}✕</span>}
+          </div>
+          {data.sublabel && data.kind !== "file" && (
+            <div className="mt-0.5 truncate text-[10px] text-zinc-400">{data.sublabel}</div>
+          )}
+          <Handle type="source" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-zinc-500" />
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+const nodeTypes = { agentNode: AgentNode };
+
+/** Keeps the most recently touched node in view (follows the replay). */
+function FollowCamera({ target, enabled }: { target?: { x: number; y: number }; enabled: boolean }) {
+  const { setCenter } = useReactFlow();
+  const x = target?.x;
+  const y = target?.y;
+  useEffect(() => {
+    if (!enabled || x === undefined || y === undefined) return;
+    void setCenter(Math.max(x, 450) + 112, y + 24, { zoom: 0.75, duration: 450 });
+  }, [enabled, x, y, setCenter]);
+  return null;
+}
+const SPEEDS = [1, 2, 4, 8];
+
+export function FlowReplay({ graph }: { graph: FlowGraph }) {
+  const last = graph.steps.length - 1;
+  const [step, setStep] = useState(last);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(2);
+
+  // Keep showing the newest state when live updates add steps, unless replaying.
+  const [prevLast, setPrevLast] = useState(last);
+  if (prevLast !== last) {
+    setPrevLast(last);
+    if (!playing && step === prevLast) setStep(last);
+  }
+
+  useEffect(() => {
+    if (!playing) return;
+    const id = setTimeout(() => {
+      setStep(Math.min(last, step + 1));
+      if (step + 1 >= last) setPlaying(false);
+    }, 450 / speed);
+    return () => clearTimeout(id);
+  }, [playing, step, last, speed]);
+
+  const cursor = graph.steps[Math.max(0, step)] ?? 0;
+  const prevCursor = graph.steps[Math.max(0, step - 1)] ?? -1;
+
+  const nodes: FlowRFNode[] = useMemo(
+    () =>
+      graph.nodes.map((n) => {
+        const count = n.hits.filter((h) => h <= cursor).length;
+        const active = playing || step < last ? n.appearAt === cursor || n.hits.some((h) => h > prevCursor && h <= cursor) : false;
+        return {
+          id: n.id,
+          type: "agentNode",
+          position: { x: n.x, y: n.y },
+          data: { ...n, visible: n.appearAt <= cursor, active, count },
+          draggable: false,
+          selectable: false,
+        };
+      }),
+    [graph.nodes, cursor, prevCursor, playing, step, last],
+  );
+
+  // Node touched last at the current cursor: camera focus.
+  const focus = useMemo(() => {
+    let best: FlowNode | undefined;
+    let bestT = -1;
+    for (const n of graph.nodes) {
+      const t = Math.max(n.appearAt <= cursor ? n.appearAt : -1, ...n.hits.filter((h) => h <= cursor));
+      if (t > bestT || (t === bestT && best && n.x > best.x)) {
+        best = n;
+        bestT = t;
+      }
+    }
+    return best;
+  }, [graph.nodes, cursor]);
+  const [follow, setFollow] = useState(true);
+
+  const edges: Edge[] = useMemo(() => {
+    const visible = new Set(nodes.filter((n) => n.data.visible).map((n) => n.id));
+    const active = new Set(nodes.filter((n) => n.data.active).map((n) => n.id));
+    return graph.edges
+      .filter((e) => e.appearAt <= cursor && visible.has(e.source) && visible.has(e.target))
+      .map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        animated: active.has(e.target),
+        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: active.has(e.target) ? "#a78bfa" : "#52525b" },
+        style: { stroke: active.has(e.target) ? "#a78bfa" : "#3f3f46", strokeWidth: active.has(e.target) ? 2 : 1.25 },
+      }));
+  }, [graph.edges, nodes, cursor]);
+
+  if (!graph.nodes.length) return <p className="text-sm text-zinc-500">Noch keine Aktivität.</p>;
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+      <div className="h-[520px]">
+        <ReactFlow<FlowRFNode, Edge>
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          minZoom={0.1}
+          panOnScroll
+          onMoveStart={(e) => {
+            if (e) setFollow(false); // user interaction (not programmatic)
+          }}
+          forceColorMode="dark"
+          proOptions={{ hideAttribution: true }}
+          nodesConnectable={false}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#27272a" />
+          <Controls showInteractive={false} />
+          <FollowCamera target={focus} enabled={follow} />
+        </ReactFlow>
+      </div>
+      <div className="flex items-center gap-3 border-t border-zinc-800 px-4 py-2.5">
+        <button
+          onClick={() => {
+            if (playing) setPlaying(false);
+            else {
+              if (step >= last) setStep(0);
+              setFollow(true);
+              setPlaying(true);
+            }
+          }}
+          className="rounded-md bg-violet-500/20 px-3 py-1 text-xs font-semibold text-violet-200 hover:bg-violet-500/30"
+        >
+          {playing ? "❚❚ Pause" : step >= last ? "▶ Replay" : "▶ Weiter"}
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={last}
+          value={step}
+          onChange={(e) => {
+            setPlaying(false);
+            setStep(Number(e.target.value));
+          }}
+          className="flex-1 accent-violet-500"
+          aria-label="Replay-Position"
+        />
+        <button
+          onClick={() => setFollow((f) => !f)}
+          className={`rounded px-2 py-0.5 text-[10px] ${follow ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
+          title="Kamera folgt der Aktivität"
+        >
+          ◎ folgen
+        </button>
+        <span className="w-28 text-right font-mono text-[11px] text-zinc-400">
+          {formatOffset(cursor)} / {formatOffset(graph.durationMs)}
+        </span>
+        <div className="flex gap-1">
+          {SPEEDS.map((s) => (
+            <button
+              key={s}
+              onClick={() => setSpeed(s)}
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                s === speed ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              {s}×
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -93,6 +93,8 @@ export interface FileChangeEvent extends BaseEvent {
   operation: FileOperation;
   linesAdded?: number;
   linesRemoved?: number;
+  /** Unified diff (hunks only, may be truncated). */
+  diff?: string;
 }
 
 export interface SubagentEvent extends BaseEvent {

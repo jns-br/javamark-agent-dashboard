@@ -1,5 +1,6 @@
 import type { SessionEvent } from "@/lib/schema";
 import { formatDuration, formatOffset, toolInputSummary, truncate } from "@/lib/format";
+import { DiffView } from "./DiffView";
 
 const STYLE: Record<string, { label: string; dot: string; text: string }> = {
   session_start: { label: "Start", dot: "bg-zinc-500", text: "text-zinc-400" },
@@ -67,8 +68,8 @@ function Body({ e }: { e: SessionEvent }) {
           </div>
         </details>
       );
-    case "file_change":
-      return (
+    case "file_change": {
+      const head = (
         <span className="font-mono text-sm text-emerald-200">
           {e.operation} {e.path}{" "}
           {e.linesAdded !== undefined && (
@@ -79,6 +80,16 @@ function Body({ e }: { e: SessionEvent }) {
           )}
         </span>
       );
+      if (!e.diff) return head;
+      return (
+        <details>
+          <summary className="cursor-pointer">{head}</summary>
+          <div className="mt-2">
+            <DiffView diff={e.diff} />
+          </div>
+        </details>
+      );
+    }
     case "subagent":
       return (
         <span className="text-sm text-pink-200">

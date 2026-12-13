@@ -4,8 +4,26 @@ Lokales Dashboard, das sichtbar macht, was ein Coding Agent tut: Session auswäh
 Session-Infos (Tokens, Tool-Usage, Dauer, Modell) ansehen und die Session als Replay
 abspielen. Quelle ist zunächst Claude Code, OpenCode folgt.
 
-**Stand:** Dashboard mit Session-Auswahl, Kennzahlen und Timeline; Live-Updates per
-SSE (Transcript-Änderungen und Hook-Events), Hook-Events persistiert in SQLite.
+**Stand:** Dashboard mit Session-Auswahl, Kennzahlen und Timeline; animierter
+Flow-Graph mit Replay; Diff-Ansicht für Datei-Änderungen; Live-Updates per SSE
+(Transcript-Änderungen und Hook-Events), Hook-Events persistiert in SQLite.
+
+## Oberfläche
+
+- **Sidebar:** alle Sessions mit Titel, Projekt, Datum, Tokens, Tool-Calls, Dauer und
+  LIVE-Badge für aktive Sessions.
+- **Flow-Graph** ([React Flow](https://reactflow.dev) + [Motion](https://motion.dev)):
+  Prompt → Agent → Tools (pro Turn nach Tool gruppiert, mit Zähler) → Dateien;
+  Subagents als eigene Äste mit ihren Tools. **Replay**: Play/Pause, Slider,
+  Geschwindigkeit 1–8×; Knoten erscheinen animiert, der gerade aktive leuchtet, die
+  Kamera folgt der Aktivität (abschaltbar mit „folgen“).
+- **Kennzahlen:** Tokens nach Art und Modell, Tool-Usage-Balken (Anzahl, Fehler,
+  Gesamtdauer), Dauer/aktive Zeit, Kosten (falls im Transcript), geänderte Dateien.
+- **Timeline:** alle Events chronologisch; Tool-Calls mit Input/Output aufklappbar,
+  Datei-Änderungen mit syntax-hervorgehobenem Diff ([Shiki](https://shiki.style)).
+
+Den Graph baut [`src/lib/graph.ts`](src/lib/graph.ts) serverseitig samt Layout und
+Zeitstempeln; der Client bekommt nur Knoten/Kanten, nicht die kompletten Events.
 
 ## Start
 

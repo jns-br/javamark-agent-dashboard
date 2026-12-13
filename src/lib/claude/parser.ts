@@ -154,6 +154,32 @@ function countPatchLines(toolUseResult: unknown): { added: number; removed: numb
   return { added, removed };
 }
 
+const MAX_DIFF_LINES = 400;
+
+/** Builds a unified diff from `structuredPatch`, or an all-added diff for created files. */
+export function buildDiff(toolUseResult: unknown, input: unknown): string | undefined {
+  const r = toolUseResult as {
+    type?: string;
+    content?: unknown;
+    structuredPatch?: { oldStart: number; oldLines: number; newStart: number; newLines: number; lines?: string[] }[];
+  } | null;
+  const out: string[] = [];
+  if (Array.isArray(r?.structuredPatch) && r.structuredPatch.length) {
+    for (const h of r.structuredPatch) {
+      out.push(`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...(h.lines ?? []));
+    }
+  } else {
+    const content = r?.type === "create" ? r.content : (input as { content?: unknown } | null)?.content;
+    if (typeof content !== "string") return undefined;
+    const lines = content.split("\n");
+    out.push(`@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`));
+  }
+  if (out.length > MAX_DIFF_LINES) {
+    return [...out.slice(0, MAX_DIFF_LINES), `… ${out.length - MAX_DIFF_LINES} weitere Zeilen`].join("\n");
+  }
+  return out.join("\n");
+}
+
 function filePathOf(input: unknown): string | undefined {
   const i = input as { file_path?: unknown; notebook_path?: unknown } | null;
   const p = i?.file_path ?? i?.notebook_path;
@@ -246,7 +272,16 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
             operation: r?.type === "create" ? "create" : op,
             linesAdded: lines?.added,
             linesRemoved: lines?.removed,
+            diff: buildDiff(line.toolUseResult, call.input),
           };
+          if (change.operation === "create") {
+            const content = (r as { content?: unknown } | undefined)?.content ??
+              (call.input as { content?: unknown } | null)?.content;
+            if (typeof content === "string") {
+              change.linesAdded = content.split("\n").length;
+              change.linesRemoved = 0;
+            }
+          }
           events.push(change);
         }
       }

@@ -179,3 +179,15 @@ describe("promptTitle", () => {
     expect(promptTitle("<a></a>")).toBeUndefined();
   });
 });
+
+describe("file diffs", () => {
+  const changes = parseTranscript(main).events.filter((e) => e.kind === "file_change");
+  it("builds unified hunks from structuredPatch", () => {
+    expect(changes[0]).toMatchObject({
+      diff: '@@ -1,1 +1,2 @@\n-export const x = 1;\n+export const x = 2;\n+export const greeting = "hi";',
+    });
+  });
+  it("renders created files as all-added lines", () => {
+    expect(changes[1]).toMatchObject({ diff: "@@ -0,0 +1,2 @@\n+a\n+b", linesAdded: 2, linesRemoved: 0 });
+  });
+});

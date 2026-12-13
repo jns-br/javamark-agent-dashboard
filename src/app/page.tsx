@@ -5,6 +5,8 @@ import { SessionList } from "@/components/SessionList";
 import { SessionOverview } from "@/components/SessionOverview";
 import { Timeline } from "@/components/Timeline";
 import { LiveBadge, LiveUpdates } from "@/components/LiveUpdates";
+import { FlowReplay } from "@/components/FlowReplay";
+import { buildFlowGraph } from "@/lib/graph";
 
 type SearchParams = PageProps<"/">["searchParams"];
 
@@ -46,6 +48,12 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
         <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-50">{s.title}</h2>
         <p className="mt-1 font-mono text-xs text-zinc-600">{s.id}</p>
       </header>
+      <section>
+        <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+          Flow · Prompt → Agent → Tools → Dateien
+        </h3>
+        <FlowReplay key={s.id} graph={buildFlowGraph(session.events, s.cwd)} />
+      </section>
       <SessionOverview s={s} />
       <section>
         <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">Timeline</h3>
