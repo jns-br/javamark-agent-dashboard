@@ -19,8 +19,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FlowGraph, FlowNode, FlowNodeKind } from "@/lib/graph";
 import { formatOffset } from "@/lib/format";
 import { NodeDetailPanel } from "./NodeDetailPanel";
+import { ParticleLayer, type ParticleEdge } from "./ParticleLayer";
 
-type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number; picked: boolean };
+type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number; picked: boolean; wow: boolean };
 type FlowRFNode = Node<NodeData, "agentNode">;
 
 const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string; icon: string; glow: string }> = {
@@ -40,12 +41,16 @@ function AgentNode({ data }: NodeProps<FlowRFNode>) {
           initial={{ opacity: 0, scale: 0.6, y: 8 }}
           animate={{
             opacity: 1,
-            scale: 1,
+            scale: data.active && data.wow ? [1, 1.06, 1] : 1,
             y: 0,
             boxShadow: data.active ? `0 0 28px 4px ${st.glow}` : "0 0 0 0 rgba(0,0,0,0)",
           }}
           exit={{ opacity: 0, scale: 0.6 }}
-          transition={{ type: "spring", stiffness: 320, damping: 24 }}
+          transition={
+            data.active && data.wow
+              ? { scale: { duration: 1.1, repeat: Infinity, ease: "easeInOut" }, default: { type: "spring", stiffness: 320, damping: 24 } }
+              : { type: "spring", stiffness: 320, damping: 24 }
+          }
           className={`w-56 cursor-pointer rounded-xl border ${st.ring} ${st.bg} px-3 py-2 backdrop-blur transition-[outline] ${
             data.picked ? "outline outline-2 outline-offset-2 outline-white/80" : "hover:outline hover:outline-1 hover:outline-white/30"
           }`}
@@ -78,6 +83,34 @@ function AgentNode({ data }: NodeProps<FlowRFNode>) {
 }
 
 const nodeTypes = { agentNode: AgentNode };
+
+const GLOW_COLOR: Record<FlowNodeKind, string> = {
+  prompt: "rgba(56,189,248,0.9)",
+  agent: "rgba(167,139,250,0.9)",
+  tool: "rgba(251,191,36,0.9)",
+  subagent: "rgba(244,114,182,0.9)",
+  file: "rgba(52,211,153,0.9)",
+};
+
+/** Wow mode (particles, pulsing): remembered per browser, off for prefers-reduced-motion. */
+function useWowMode(): [boolean, (v: boolean) => void, boolean] {
+  const [state, setState] = useState<{ wow: boolean; reduced: boolean }>({ wow: false, reduced: false });
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const read = () => {
+      const stored = window.localStorage.getItem("wow-mode");
+      setState({ reduced: mq.matches, wow: !mq.matches && stored !== "off" });
+    };
+    read();
+    mq.addEventListener("change", read);
+    return () => mq.removeEventListener("change", read);
+  }, []);
+  const set = useCallback((v: boolean) => {
+    window.localStorage.setItem("wow-mode", v ? "on" : "off");
+    setState((s) => ({ ...s, wow: v && !s.reduced }));
+  }, []);
+  return [state.wow, set, state.reduced];
+}
 
 /** Keeps the most recently touched node in view (follows the replay). */
 function FollowCamera({
@@ -152,6 +185,7 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(2);
   const [picked, setPicked] = useState<string>();
+  const [wow, setWow, reducedMotion] = useWowMode();
 
   // Keep showing the newest state when live updates add steps, unless replaying.
   const [prevLast, setPrevLast] = useState(last);
@@ -181,12 +215,12 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
           id: n.id,
           type: "agentNode",
           position: { x: n.x, y: n.y },
-          data: { ...n, visible: n.appearAt <= cursor, active, count, picked: n.id === picked },
+          data: { ...n, visible: n.appearAt <= cursor, active, count, picked: n.id === picked, wow },
           draggable: false,
           selectable: false,
         };
       }),
-    [graph.nodes, cursor, prevCursor, playing, step, last, picked],
+    [graph.nodes, cursor, prevCursor, playing, step, last, picked, wow],
   );
 
   // Node touched last at the current cursor: camera focus.
@@ -255,6 +289,20 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
       }));
   }, [graph.edges, nodes, cursor]);
 
+  const particleEdges: ParticleEdge[] = useMemo(() => {
+    if (!wow) return [];
+    const byId = new Map(nodes.map((n) => [n.id, n.data]));
+    return edges.map((e) => {
+      const target = byId.get(e.target);
+      return {
+        id: e.id,
+        weight: 1 + Math.log2(1 + (target?.count ?? 0)),
+        active: !!target?.active,
+        color: GLOW_COLOR[target?.kind ?? "agent"],
+      };
+    });
+  }, [wow, nodes, edges]);
+
   if (!graph.nodes.length) return <p className="text-sm text-zinc-500">Noch keine Aktivität.</p>;
 
   return (
@@ -290,6 +338,7 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
           <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#27272a" />
           <Controls showInteractive={false} />
           <FollowCamera target={focus} enabled={follow} fullscreen={isFull} />
+          {wow && <ParticleLayer edges={particleEdges} />}
         </ReactFlow>
         {picked && (
           <NodeDetailPanel
@@ -326,6 +375,14 @@ export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: 
           className="flex-1 accent-violet-500"
           aria-label="Replay-Position"
         />
+        <button
+          onClick={() => setWow(!wow)}
+          disabled={reducedMotion}
+          className={`rounded px-2 py-0.5 text-[10px] disabled:opacity-40 ${wow ? "bg-violet-500/30 text-violet-100" : "text-zinc-500 hover:text-zinc-300"}`}
+          title={reducedMotion ? "Deaktiviert: System bevorzugt reduzierte Bewegung" : "Wow-Modus: Partikel und Puls"}
+        >
+          ✦ wow
+        </button>
         <button
           onClick={() => setFollow((f) => !f)}
           className={`rounded px-2 py-0.5 text-[10px] ${follow ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
