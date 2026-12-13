@@ -6,6 +6,6 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     environment: "node",
-    env: { AGENT_REPLAY_DB: ":memory:" },
+    env: { AGENT_DASHBOARD_DB: ":memory:" },
   },
 });

@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "agent-replay",
+  title: "javamark agent dashboard",
   description: "Was macht mein Coding Agent? Sessions, Tokens, Tools und Replay.",
 };
 

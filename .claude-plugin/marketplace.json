@@ -1,0 +1,13 @@
+{
+  "name": "javamark-agent-dashboard",
+  "owner": {
+    "name": "mgoericke"
+  },
+  "plugins": [
+    {
+      "name": "javamark-agent-dashboard",
+      "source": "./",
+      "description": "Streams Claude Code hook events to the local javamark agent dashboard (http://127.0.0.1:3737)."
+    }
+  ]
+}

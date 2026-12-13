@@ -73,7 +73,7 @@ export default function Home({ searchParams }: PageProps<"/">) {
       <aside className="flex w-80 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
         <header className="border-b border-zinc-800 px-4 py-4">
           <h1 className="text-lg font-semibold tracking-tight">
-            agent<span className="text-violet-400">·</span>replay
+            <span className="text-zinc-500">javamark</span> agent<span className="text-violet-400">·</span>dashboard
           </h1>
           <p className="text-xs text-zinc-500">Was macht mein Coding Agent?</p>
           <div className="mt-2">

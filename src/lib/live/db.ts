@@ -1,8 +1,9 @@
 /**
  * SQLite persistence for live hook events (node:sqlite, no native build needed).
- * File: AGENT_REPLAY_DB or ./data/agent-replay.db; ":memory:" for tests.
+ * File: AGENT_DASHBOARD_DB or ~/.javamark-agent-dashboard/events.db; ":memory:" for tests.
  */
 import { mkdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SessionEvent } from "../schema";
@@ -16,7 +17,12 @@ export interface LiveDb {
   clear(): void;
 }
 
-export function openLiveDb(file = process.env.AGENT_REPLAY_DB ?? path.join(process.cwd(), "data", "agent-replay.db")): LiveDb {
+export function defaultDbFile(): string {
+  const home = process.env.AGENT_DASHBOARD_HOME ?? path.join(os.homedir(), ".javamark-agent-dashboard");
+  return process.env.AGENT_DASHBOARD_DB ?? path.join(home, "events.db");
+}
+
+export function openLiveDb(file = defaultDbFile()): LiveDb {
   if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(`
