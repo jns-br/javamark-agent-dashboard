@@ -52,7 +52,7 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
         <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-zinc-400">
           Flow · Prompt → Agent → Tools → Dateien
         </h3>
-        <FlowReplay key={s.id} graph={buildFlowGraph(session.events, s.cwd)} />
+        <FlowReplay key={s.id} sessionId={s.id} graph={buildFlowGraph(session.events, s.cwd)} />
       </section>
       <SessionOverview s={s} />
       <section>

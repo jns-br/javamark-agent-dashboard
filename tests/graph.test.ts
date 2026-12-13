@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSession } from "@/lib/claude/parser";
-import { buildFlowGraph } from "@/lib/graph";
+import { buildFlowGraph, flowNodeEvents } from "@/lib/graph";
+import { nodeDetails } from "@/lib/node-details";
 
 const fixture = (n: string) => readFileSync(path.join(__dirname, "fixtures", n), "utf8");
 const session = buildSession("sess-basic", fixture("basic-session.jsonl"), [
@@ -41,5 +42,27 @@ describe("buildFlowGraph", () => {
     expect(graph.steps).toEqual([...graph.steps].sort((a, b) => a - b));
     const seen = new Set(graph.nodes.map((n) => `${n.x}:${n.y}`));
     expect(seen.size).toBe(graph.nodes.length);
+  });
+});
+
+describe("flowNodeEvents / nodeDetails", () => {
+  const members = flowNodeEvents(session.events, "/tmp/demo");
+
+  it("collects the events behind each node", () => {
+    expect(members.get("prompt:1")?.map((e) => e.kind)).toEqual(["user_prompt"]);
+    expect(members.get("tool:1:Bash")?.map((e) => e.kind)).toEqual(["tool_call"]);
+    expect(members.get("agent:1")?.some((e) => e.kind === "token_usage")).toBe(true);
+    expect(members.get("subagent:toolu_task")?.map((e) => e.kind)).toEqual(
+      expect.arrayContaining(["subagent", "tool_call", "assistant_message"]),
+    );
+  });
+
+  it("returns highlighted diffs and token sums", async () => {
+    const file = await nodeDetails(session.events, "file:/tmp/demo/hello.ts", "/tmp/demo");
+    expect(file?.events[0]).toMatchObject({ kind: "file_change" });
+    expect((file?.events[0] as { diffHtml?: string }).diffHtml).toContain("shiki");
+    const agent = await nodeDetails(session.events, "agent:1", "/tmp/demo");
+    expect(agent?.tokens?.output).toBeGreaterThan(0);
+    expect(await nodeDetails(session.events, "nope")).toBeUndefined();
   });
 });

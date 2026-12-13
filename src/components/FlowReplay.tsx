@@ -15,11 +15,12 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FlowGraph, FlowNode, FlowNodeKind } from "@/lib/graph";
 import { formatOffset } from "@/lib/format";
+import { NodeDetailPanel } from "./NodeDetailPanel";
 
-type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number };
+type NodeData = Record<string, unknown> & FlowNode & { visible: boolean; active: boolean; count: number; picked: boolean };
 type FlowRFNode = Node<NodeData, "agentNode">;
 
 const KIND_STYLE: Record<FlowNodeKind, { ring: string; bg: string; text: string; icon: string; glow: string }> = {
@@ -45,7 +46,9 @@ function AgentNode({ data }: NodeProps<FlowRFNode>) {
           }}
           exit={{ opacity: 0, scale: 0.6 }}
           transition={{ type: "spring", stiffness: 320, damping: 24 }}
-          className={`w-56 rounded-xl border ${st.ring} ${st.bg} px-3 py-2 backdrop-blur`}
+          className={`w-56 cursor-pointer rounded-xl border ${st.ring} ${st.bg} px-3 py-2 backdrop-blur transition-[outline] ${
+            data.picked ? "outline outline-2 outline-offset-2 outline-white/80" : "hover:outline hover:outline-1 hover:outline-white/30"
+          }`}
           title={data.sublabel ?? data.label}
         >
           <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-zinc-500" />
@@ -77,23 +80,78 @@ function AgentNode({ data }: NodeProps<FlowRFNode>) {
 const nodeTypes = { agentNode: AgentNode };
 
 /** Keeps the most recently touched node in view (follows the replay). */
-function FollowCamera({ target, enabled }: { target?: { x: number; y: number }; enabled: boolean }) {
-  const { setCenter } = useReactFlow();
+function FollowCamera({
+  target,
+  enabled,
+  fullscreen,
+}: {
+  target?: { x: number; y: number };
+  enabled: boolean;
+  fullscreen: boolean;
+}) {
+  const { setCenter, fitView } = useReactFlow();
   const x = target?.x;
   const y = target?.y;
   useEffect(() => {
     if (!enabled || x === undefined || y === undefined) return;
-    void setCenter(Math.max(x, 450) + 112, y + 24, { zoom: 0.75, duration: 450 });
-  }, [enabled, x, y, setCenter]);
+    void setCenter(Math.max(x, 450) + 112, y + 24, { zoom: fullscreen ? 0.9 : 0.75, duration: 450 });
+  }, [enabled, x, y, setCenter, fullscreen]);
+  // Entering/leaving fullscreen without follow: show the whole graph in the new size.
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    if (enabled) return;
+    const id = setTimeout(() => void fitView({ padding: 0.1, duration: 350 }), 60);
+    return () => clearTimeout(id);
+  }, [fullscreen, enabled, fitView]);
   return null;
+}
+
+/** Fullscreen via the Fullscreen API, falling back to a fixed overlay. */
+function useFullscreen() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [native, setNative] = useState(false);
+  const [overlay, setOverlay] = useState(false);
+
+  useEffect(() => {
+    const onChange = () => setNative(document.fullscreenElement === ref.current && ref.current !== null);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const toggle = useCallback(async () => {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (overlay) {
+      setOverlay(false);
+      return;
+    }
+    const el = ref.current;
+    if (el?.requestFullscreen && document.fullscreenEnabled) {
+      // Some embedded browsers accept the request but never enter fullscreen
+      // (or never settle the promise): wait briefly, then fall back to the overlay.
+      await Promise.race([el.requestFullscreen().catch(() => {}), new Promise((r) => setTimeout(r, 400))]);
+      if (document.fullscreenElement === el) return;
+    }
+    setOverlay(true);
+  }, [overlay]);
+
+  const exitOverlay = useCallback(() => setOverlay(false), []);
+  return { ref, active: native || overlay, overlay, toggle, exitOverlay };
 }
 const SPEEDS = [1, 2, 4, 8];
 
-export function FlowReplay({ graph }: { graph: FlowGraph }) {
+export function FlowReplay({ graph, sessionId }: { graph: FlowGraph; sessionId: string }) {
   const last = graph.steps.length - 1;
   const [step, setStep] = useState(last);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(2);
+  const [picked, setPicked] = useState<string>();
 
   // Keep showing the newest state when live updates add steps, unless replaying.
   const [prevLast, setPrevLast] = useState(last);
@@ -123,12 +181,12 @@ export function FlowReplay({ graph }: { graph: FlowGraph }) {
           id: n.id,
           type: "agentNode",
           position: { x: n.x, y: n.y },
-          data: { ...n, visible: n.appearAt <= cursor, active, count },
+          data: { ...n, visible: n.appearAt <= cursor, active, count, picked: n.id === picked },
           draggable: false,
           selectable: false,
         };
       }),
-    [graph.nodes, cursor, prevCursor, playing, step, last],
+    [graph.nodes, cursor, prevCursor, playing, step, last, picked],
   );
 
   // Node touched last at the current cursor: camera focus.
@@ -145,6 +203,42 @@ export function FlowReplay({ graph }: { graph: FlowGraph }) {
     return best;
   }, [graph.nodes, cursor]);
   const [follow, setFollow] = useState(true);
+  const { ref: fsRef, active: isFull, overlay, toggle: toggleFullscreen, exitOverlay } = useFullscreen();
+
+  // F toggles fullscreen, Esc leaves the overlay fallback (native fullscreen handles Esc itself).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = t && (t.isContentEditable || ["TEXTAREA", "SELECT"].includes(t.tagName) ||
+        (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range"));
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        void toggleFullscreen();
+      } else if (e.key === "Escape") {
+        // Esc closes the detail panel first, then the overlay fallback.
+        if (picked) setPicked(undefined);
+        else if (overlay) exitOverlay();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleFullscreen, exitOverlay, overlay, picked]);
+
+  const jumpToTimeline = useCallback(
+    async (eventId: string) => {
+      if (isFull) await toggleFullscreen();
+      setTimeout(() => {
+        const el = document.getElementById(`ev-${eventId}`);
+        if (!el) return;
+        el.closest("details")?.setAttribute("open", "");
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.classList.add("bg-violet-500/10");
+        setTimeout(() => el.classList.remove("bg-violet-500/10"), 2000);
+      }, 80);
+    },
+    [isFull, toggleFullscreen],
+  );
 
   const edges: Edge[] = useMemo(() => {
     const visible = new Set(nodes.filter((n) => n.data.visible).map((n) => n.id));
@@ -164,8 +258,21 @@ export function FlowReplay({ graph }: { graph: FlowGraph }) {
   if (!graph.nodes.length) return <p className="text-sm text-zinc-500">Noch keine Aktivität.</p>;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-      <div className="h-[520px]">
+    <div
+      ref={fsRef}
+      className={`flex flex-col overflow-hidden bg-zinc-950 ${
+        isFull ? "h-full w-full" : "rounded-xl border border-zinc-800"
+      } ${overlay ? "fixed inset-0 z-50 h-screen w-screen" : ""}`}
+    >
+      <div className={`relative ${isFull ? "min-h-0 flex-1" : "h-[520px]"}`}>
+        <button
+          onClick={() => void toggleFullscreen()}
+          className="absolute right-3 top-3 z-10 rounded-md border border-zinc-700 bg-zinc-900/80 px-2 py-1 text-xs text-zinc-300 backdrop-blur hover:bg-zinc-800 hover:text-zinc-100"
+          title={isFull ? "Vollbild beenden (F / Esc)" : "Vollbild (F)"}
+          aria-label={isFull ? "Vollbild beenden" : "Vollbild"}
+        >
+          {isFull ? "⤡ Beenden" : "⤢ Vollbild"}
+        </button>
         <ReactFlow<FlowRFNode, Edge>
           nodes={nodes}
           edges={edges}
@@ -176,13 +283,22 @@ export function FlowReplay({ graph }: { graph: FlowGraph }) {
             if (e) setFollow(false); // user interaction (not programmatic)
           }}
           forceColorMode="dark"
-          proOptions={{ hideAttribution: true }}
           nodesConnectable={false}
+          onNodeClick={(_, n) => setPicked((p) => (p === n.id ? undefined : n.id))}
+          onPaneClick={() => setPicked(undefined)}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#27272a" />
           <Controls showInteractive={false} />
-          <FollowCamera target={focus} enabled={follow} />
+          <FollowCamera target={focus} enabled={follow} fullscreen={isFull} />
         </ReactFlow>
+        {picked && (
+          <NodeDetailPanel
+            sessionId={sessionId}
+            nodeId={picked}
+            onClose={() => setPicked(undefined)}
+            onJump={jumpToTimeline}
+          />
+        )}
       </div>
       <div className="flex items-center gap-3 border-t border-zinc-800 px-4 py-2.5">
         <button

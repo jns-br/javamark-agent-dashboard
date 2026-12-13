@@ -46,6 +46,22 @@ function shortPath(p: string, cwd?: string): string {
 }
 
 export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph {
+  return buildFlow(events, cwd).graph;
+}
+
+/** The events that make up each node (used for the node detail panel). */
+export function flowNodeEvents(events: SessionEvent[], cwd?: string): Map<string, SessionEvent[]> {
+  return buildFlow(events, cwd).members;
+}
+
+function buildFlow(events: SessionEvent[], cwd?: string) {
+  const members = new Map<string, SessionEvent[]>();
+  const member = (nodeId: string, e: SessionEvent) => {
+    const list = members.get(nodeId);
+    if (list) list.push(e);
+    else members.set(nodeId, [e]);
+  };
+  const callById = new Map<string, SessionEvent>();
   const nodes = new Map<string, FlowNode>();
   const edges = new Map<string, FlowEdge>();
   const start = events.length ? Date.parse(events[0].timestamp) : 0;
@@ -82,6 +98,7 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
 
   for (const e of events) {
     const t = Date.parse(e.timestamp) - start;
+    if (e.kind === "tool_call") callById.set(e.toolUseId, e);
 
     if (!e.agentId) {
       if (e.kind === "user_prompt") {
@@ -91,13 +108,20 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
           { id: `prompt:${turn}`, kind: "prompt", label: e.text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "Prompt", x: COL.prompt, appearAt: t },
           y,
         );
+        member(prompt.id, e);
         agent = addNode({ id: `agent:${turn}`, kind: "agent", label: "Agent", x: COL.agent, appearAt: t, y: prompt.y }, y);
         colNext[COL.agent] = prompt.y + ROW;
         addEdge(prompt.id, agent.id, t);
         continue;
       }
       if (e.kind === "assistant_message") {
-        ensureAgent(t).hits.push(t);
+        const a = ensureAgent(t);
+        a.hits.push(t);
+        member(a.id, e);
+        continue;
+      }
+      if (e.kind === "thinking" || e.kind === "token_usage") {
+        member(ensureAgent(t).id, e);
         continue;
       }
       if (e.kind === "subagent") {
@@ -114,6 +138,9 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
           a.y,
         );
         toolNodeByCall.set(e.toolUseId, sub);
+        member(sub.id, e);
+        const call = callById.get(e.toolUseId);
+        if (call) member(sub.id, call);
         unassignedSubagents.push(sub);
         addEdge(a.id, sub.id, t);
         continue;
@@ -126,6 +153,7 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
         node.hits.push(t);
         if (e.isError) node.errors++;
         toolNodeByCall.set(e.toolUseId, node);
+        member(node.id, e);
         addEdge(a.id, node.id, t);
         continue;
       }
@@ -146,10 +174,14 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
         node.hits.push(t);
         if (e.isError) node.errors++;
         toolNodeByCall.set(e.toolUseId, node);
+        member(node.id, e);
         addEdge(sub.id, node.id, t);
         continue;
       }
       if (sub && e.kind === "assistant_message") sub.hits.push(t);
+      if (sub && (e.kind === "assistant_message" || e.kind === "thinking" || e.kind === "token_usage" || e.kind === "user_prompt")) {
+        member(sub.id, e);
+      }
     }
 
     if (e.kind === "file_change") {
@@ -162,6 +194,7 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
           from?.y ?? 0,
         );
       node.hits.push(t);
+      member(node.id, e);
       if (from) addEdge(from.id, node.id, t);
     }
   }
@@ -172,5 +205,6 @@ export function buildFlowGraph(events: SessionEvent[], cwd?: string): FlowGraph 
   const all = [...nodes.values()];
   const steps = [...new Set([...all.flatMap((n) => [n.appearAt, ...n.hits])])].sort((a, b) => a - b);
   const end = events.length ? Date.parse(events.at(-1)!.timestamp) - start : 0;
-  return { nodes: all, edges: [...edges.values()], steps, durationMs: end };
+  const graph: FlowGraph = { nodes: all, edges: [...edges.values()], steps, durationMs: end };
+  return { graph, members };
 }

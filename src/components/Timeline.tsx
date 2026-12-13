@@ -117,7 +117,7 @@ export function Timeline({ events }: { events: SessionEvent[] }) {
       {visible.map((e) => {
         const st = STYLE[e.kind];
         return (
-          <li key={`${e.kind}:${e.id}`} className="relative py-2">
+          <li key={`${e.kind}:${e.id}`} id={`ev-${e.id}`} className="relative scroll-mt-6 py-2 transition-colors">
             <span className={`absolute -left-[29px] top-3.5 h-2.5 w-2.5 rounded-full ring-4 ring-zinc-950 ${st.dot}`} />
             <div className="flex items-baseline gap-3">
               <span className="w-16 shrink-0 font-mono text-[11px] text-zinc-600">

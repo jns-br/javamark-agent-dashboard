@@ -17,6 +17,12 @@ Flow-Graph mit Replay; Diff-Ansicht für Datei-Änderungen; Live-Updates per SSE
   Subagents als eigene Äste mit ihren Tools. **Replay**: Play/Pause, Slider,
   Geschwindigkeit 1–8×; Knoten erscheinen animiert, der gerade aktive leuchtet, die
   Kamera folgt der Aktivität (abschaltbar mit „folgen“).
+  **Vollbild** per Button oben rechts oder Taste `F` (Fullscreen-API, sonst
+  Overlay; `Esc` beendet). **Klick auf einen Knoten** öffnet rechts ein Detail-Panel
+  (lazy über `/api/sessions/[id]/nodes/[nodeId]`): Prompt-Text, Antworten/Denkschritte
+  und Tokens des Agent-Turns, alle Calls eines Tool-Knotens mit Input/Output/Dauer,
+  Diffs eines Datei-Knotens, Auftrag und Ergebnis eines Subagents; „in Timeline ↗“
+  springt zur Stelle in der Timeline.
 - **Kennzahlen:** Tokens nach Art und Modell, Tool-Usage-Balken (Anzahl, Fehler,
   Gesamtdauer), Dauer/aktive Zeit, Kosten (falls im Transcript), geänderte Dateien.
 - **Timeline:** alle Events chronologisch; Tool-Calls mit Input/Output aufklappbar,
