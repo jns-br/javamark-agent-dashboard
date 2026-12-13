@@ -28,7 +28,8 @@
     "start": "node bin/cli.mjs",
     "lint": "eslint",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "demo": "node scripts/demo-sessions.mjs .demo/projects && CLAUDE_PROJECTS_DIR=.demo/projects AGENT_DASHBOARD_HOME=.demo/home next dev -H 127.0.0.1 -p 3738"
   },
   "dependencies": {
     "@tailwindcss/turbopack": "4.3.3",

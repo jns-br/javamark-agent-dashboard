@@ -8,7 +8,7 @@
  * the browser. Live hook events are stored in ~/.javamark-agent-dashboard/.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -75,15 +75,43 @@ if (await alreadyRunning()) {
   process.exit(0);
 }
 
-if (args.includes("--rebuild") || !existsSync(path.join(root, ".next", "BUILD_ID"))) {
+/**
+ * Next.js can't build an app that lives inside node_modules (where npx installs
+ * packages). In that case the app sources are copied to the data folder, linked to
+ * the installed dependencies, and built there.
+ */
+function appDirectory() {
+  const parent = path.dirname(root);
+  if (path.basename(parent) !== "node_modules") return root;
+  const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+  const dir = path.join(home, "app", version);
+  if (args.includes("--rebuild") || !existsSync(path.join(dir, ".next", "BUILD_ID"))) {
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    for (const f of ["src", "public", "package.json", "next.config.ts", "tsconfig.json", "next-env.d.ts"]) {
+      if (existsSync(path.join(root, f))) cpSync(path.join(root, f), path.join(dir, f), { recursive: true });
+    }
+    symlinkSync(parent, path.join(dir, "node_modules"), "junction");
+  }
+  // Turbopack only resolves files below its root: use the common ancestor.
+  const a = dir.split(path.sep);
+  const b = parent.split(path.sep);
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  env.AGENT_DASHBOARD_TURBO_ROOT = a.slice(0, i).join(path.sep) || path.sep;
+  return dir;
+}
+const appDir = appDirectory();
+
+if (args.includes("--rebuild") || !existsSync(path.join(appDir, ".next", "BUILD_ID"))) {
   console.log("▸ Building the dashboard (first run only, ~30 s)…");
-  const r = spawnSync(process.execPath, [nextBin, "build"], { cwd: root, env, stdio: "inherit" });
+  const r = spawnSync(process.execPath, [nextBin, "build"], { cwd: appDir, env, stdio: "inherit" });
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
 console.log(`▸ Starting on ${url}`);
 const server = spawn(process.execPath, [nextBin, "start", "-H", host, "-p", String(port)], {
-  cwd: root,
+  cwd: appDir,
   env,
   stdio: ["ignore", "inherit", "inherit"],
 });

@@ -7,3 +7,6 @@ tests/
 coverage/
 *.tsbuildinfo
 .env*
+vitest.config.mts
+.claude/
+.demo/

@@ -1,126 +1,144 @@
-# agent-replay
+# javamark agent dashboard
 
-Lokales Dashboard, das sichtbar macht, was ein Coding Agent tut: Session auswählen,
-Session-Infos (Tokens, Tool-Usage, Dauer, Modell) ansehen und die Session als Replay
-abspielen. Quelle ist zunächst Claude Code, OpenCode folgt.
+**Ever wondered what your coding agent is actually doing?** This is a local dashboard
+for [Claude Code](https://code.claude.com) sessions: pick a session, see its tokens,
+tool calls, failures and changed files, and replay the whole run as an animated flow
+graph (Prompt → Agent → Tools / Subagents → Files). Live sessions update while the
+agent works.
 
-**Stand:** Dashboard mit Session-Auswahl, Kennzahlen und Timeline; animierter
-Flow-Graph mit Replay; Diff-Ansicht für Datei-Änderungen; Live-Updates per SSE
-(Transcript-Änderungen und Hook-Events), Hook-Events persistiert in SQLite.
+![Dashboard mid-replay](docs/screenshots/01-hero.png)
 
-## Oberfläche
+Everything stays on your machine: the dashboard reads the transcripts Claude Code
+already writes to `~/.claude/projects` and listens on `127.0.0.1` only.
 
-- **Sidebar:** alle Sessions mit Titel, Projekt, Datum, Tokens, Tool-Calls, Dauer und
-  LIVE-Badge für aktive Sessions.
-- **Flow-Graph** ([React Flow](https://reactflow.dev) + [Motion](https://motion.dev)):
-  Prompt → Agent → Tools (pro Turn nach Tool gruppiert, mit Zähler) → Dateien;
-  Subagents als eigene Äste mit ihren Tools. **Replay**: Play/Pause, Slider,
-  Geschwindigkeit 1–8×; Knoten erscheinen animiert, der gerade aktive leuchtet, die
-  Kamera folgt der Aktivität (abschaltbar mit „folgen“).
-  **Vollbild** per Button oben rechts oder Taste `F` (Fullscreen-API, sonst
-  Overlay; `Esc` beendet). **Klick auf einen Knoten** öffnet rechts ein Detail-Panel
-  (lazy über `/api/sessions/[id]/nodes/[nodeId]`): Prompt-Text, Antworten/Denkschritte
-  und Tokens des Agent-Turns, alle Calls eines Tool-Knotens mit Input/Output/Dauer,
-  Diffs eines Datei-Knotens, Auftrag und Ergebnis eines Subagents; „in Timeline ↗“
-  springt zur Stelle in der Timeline.
-- **Kennzahlen:** Tokens nach Art und Modell, Tool-Usage-Balken (Anzahl, Fehler,
-  Gesamtdauer), Dauer/aktive Zeit, Kosten (falls im Transcript), geänderte Dateien.
-- **Timeline:** alle Events chronologisch; Tool-Calls mit Input/Output aufklappbar,
-  Datei-Änderungen mit syntax-hervorgehobenem Diff ([Shiki](https://shiki.style)).
+## Quickstart
 
-Den Graph baut [`src/lib/graph.ts`](src/lib/graph.ts) serverseitig samt Layout und
-Zeitstempeln; der Client bekommt nur Knoten/Kanten, nicht die kompletten Events.
+You need Node.js 22.13 or newer.
 
-## Start
+**1. Start the dashboard** (first run builds the app, takes about 30 s):
+
+```bash
+npx github:mgoericke/javamark-agent-dashboard
+```
+
+It opens <http://127.0.0.1:3737>. Your existing Claude Code sessions show up
+right away.
+
+**2. Optional: live events via the Claude Code plugin.** Without the plugin the
+dashboard still picks up transcript changes (every 1.5 s). With it, tool calls appear
+the moment they start. In Claude Code:
+
+```
+/plugin marketplace add mgoericke/javamark-agent-dashboard
+/plugin install javamark-agent-dashboard@javamark-agent-dashboard
+```
+
+The plugin registers hooks that forward each event to the dashboard. It never edits
+your `settings.json`, never blocks the agent (1.5 s timeout, always exits 0) and
+does nothing when the dashboard isn't running.
+
+## What you get
+
+- **Sessions sidebar:** title, project, date, tokens, tool calls, duration, failed
+  calls, and a LIVE badge for running sessions. `J` / `K` switch sessions.
+- **Flow graph with replay:** prompts, agent turns, tools grouped per turn (with call
+  counts and failures), subagents as their own branches, and the files they touched.
+  Play, pause, scrub, 1–8× speed; the camera follows the activity. Long sessions
+  collapse older turns. Fullscreen with `F`, legend and shortcuts with `?`.
+- **Node details:** click (or focus and press Enter) any node to see what was
+  processed there: the prompt, replies and thinking, every tool call with input and
+  output, colored diffs of file edits, a subagent's task and result.
+- **Stats:** one-sentence summary, failed calls, fresh vs. cached tokens, tool usage,
+  changed files grouped by directory.
+- **Timeline:** every event in order, grouped by turn, filterable (prompts, replies,
+  tool calls, file changes, failures), with a jump back into the graph.
+
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play / pause |
+| `←` `→` | Previous / next step |
+| `Shift` + `←` `→` | Previous / next turn |
+| `1`–`4` | Speed 1× / 2× / 4× / 8× |
+| `C` | Camera follows the activity |
+| `W` | Effects (particles) on / off |
+| `F` | Fullscreen |
+| `Esc` | Close details, leave fullscreen |
+| `J` `K` | Next / previous session |
+| `?` | Legend and shortcuts |
+
+## Options
+
+```bash
+npx github:mgoericke/javamark-agent-dashboard --port 4000 --no-open
+```
+
+| Option / variable | Default | Meaning |
+| --- | --- | --- |
+| `--port`, `PORT` | `3737` | Port on 127.0.0.1 |
+| `--no-open` | | Don't open the browser |
+| `--rebuild` | | Rebuild the app before starting |
+| `AGENT_DASHBOARD_HOME` | `~/.javamark-agent-dashboard` | Where live hook events are stored (SQLite) |
+| `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Where Claude Code transcripts are read from |
+| `AGENT_DASHBOARD_URL` | `http://127.0.0.1:3737/api/events` | Hook target, if the dashboard runs on another port |
+
+Without the plugin you can register the hook yourself: add
+`node /path/to/javamark-agent-dashboard/scripts/hook.mjs` as a `command` hook for
+`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
+`Notification`, `SubagentStop` and `Stop` (see [`hooks/hooks.json`](hooks/hooks.json)).
+
+## Privacy
+
+- Transcripts and hook payloads contain your prompts, tool inputs and outputs
+  (file contents, command output). They never leave your machine: the server binds to
+  127.0.0.1 and makes no outbound requests. Next.js telemetry is disabled by the CLI.
+- Hook events are stored in `~/.javamark-agent-dashboard/events.db`. Delete the folder
+  to wipe them.
+
+## How it works
+
+```
+Claude Code ──writes──▶ ~/.claude/projects/*/*.jsonl ──parse──┐
+     │                                                         ▼
+     └─hooks (plugin)─▶ POST /api/events ─▶ SQLite ─▶ merge ─▶ Next.js page ◀─SSE─ /api/stream
+```
+
+- [`src/lib/claude/parser.ts`](src/lib/claude/parser.ts) turns Claude Code transcripts
+  into a small event schema ([`src/lib/schema.ts`](src/lib/schema.ts)): prompts,
+  replies, thinking, tool calls, file changes with diffs, subagents, token usage.
+  Format quirks are documented at the top of the file.
+- [`src/lib/graph.ts`](src/lib/graph.ts) builds and lays out the flow graph on the
+  server; the browser gets nodes, edges and timestamps, not the full events.
+- Live hook events are stored with `node:sqlite` (no native build), merged with the
+  transcript (deduplicated by tool-use id) and pushed to the page via Server-Sent
+  Events.
+
+Built with [Next.js](https://nextjs.org), [React Flow](https://reactflow.dev),
+[Motion](https://motion.dev) and [Shiki](https://shiki.style).
+
+### API
+
+| Route | Description |
+| --- | --- |
+| `GET /api/sessions` | All sessions with summaries, newest first |
+| `GET /api/sessions/[id]` | `{ summary, events }` of one session |
+| `GET /api/sessions/[id]/nodes/[nodeId]` | What was processed in one graph node |
+| `POST /api/events` | Receives Claude Code hook payloads |
+| `GET /api/events?sessionId=…&since=<seq>` | Stored live events, incrementally |
+| `GET /api/stream` | Server-Sent Events: `live`, `session-updated`, `ping` |
+| `GET /api/health` | `{ app, ok }` |
+
+## Development
 
 ```bash
 npm install
-npm run dev        # http://127.0.0.1:3000 (bindet bewusst nur an localhost)
-npm test           # Vitest
+npm run dev        # http://127.0.0.1:3737
+npm test
 npm run lint
 npm run typecheck
 ```
 
-Die Transcripts werden aus `~/.claude/projects/*/*.jsonl` gelesen. Mit
-`CLAUDE_PROJECTS_DIR=/anderer/pfad` lässt sich ein anderes Verzeichnis angeben.
+## License
 
-## API
-
-| Route | Beschreibung |
-| --- | --- |
-| `GET /api/sessions` | Alle Sessions mit Zusammenfassung (Titel, Projekt, Start/Ende, Dauer, Modelle, Token-Summen, Tool-Statistik, geänderte Dateien), neueste zuerst |
-| `GET /api/sessions/[id]` | `{ summary, events }` – alle Events einer Session chronologisch |
-| `POST /api/events` | Nimmt Claude-Code-Hook-Payloads entgegen (siehe unten) |
-| `GET /api/events?sessionId=…&since=<seq>` | Persistierte Live-Events (SQLite), inkrementell ab Sequenznummer |
-| `GET /api/stream?sessionId=…` | Server-Sent Events: `live` (neues/aktualisiertes Hook-Event), `session-updated` (Transcript-Datei geändert), `ping` |
-
-`/api/sessions/[id]` liefert die Transcript-Events zusammengeführt mit den Live-Events
-(Duplikate werden über Tool-Use-ID bzw. Prompt-Text erkannt). Eine Session gilt als
-**live**, wenn ihr Transcript oder ein Hook-Event in den letzten 2 Minuten aktiv war.
-
-## Live-Updates und Persistenz
-
-- Das Dashboard hält eine SSE-Verbindung zu `/api/stream` und lädt die Ansicht neu,
-  sobald sich ein Transcript ändert oder ein Hook-Event ankommt. Das funktioniert auch
-  **ohne** Hook, weil der Server die Transcript-Dateien beobachtet (Polling alle 1,5 s,
-  nur solange ein Client verbunden ist). Der Hook macht es schneller und liefert
-  laufende Tool-Calls, bevor sie im Transcript stehen.
-- Hook-Events landen in SQLite (`node:sqlite`, kein natives Build nötig) unter
-  `data/agent-replay.db` (per `AGENT_REPLAY_DB` änderbar, `data/` ist gitignored).
-
-## Event-Schema
-
-Definiert in [`src/lib/schema.ts`](src/lib/schema.ts). Jede Quelle wird in diese
-Event-Typen übersetzt:
-
-- `session_start` – cwd, Git-Branch, Agent-Version
-- `user_prompt` – was der User eingegeben hat
-- `assistant_message` / `thinking` – Antworttext bzw. Denkschritte
-- `tool_call` – Name, Input, Output, Fehlerstatus, Dauer (Request → Result)
-- `file_change` – Pfad, Operation (`create`/`edit`/`write`), +/- Zeilen
-- `subagent` – gestarteter Subagent (Typ, Beschreibung, Prompt); Events *innerhalb*
-  eines Subagents tragen dessen `agentId`
-- `token_usage` – Input/Output/Cache-Read/Cache-Creation/Thinking-Tokens pro API-Nachricht
-- `system` – z. B. Turn-Dauer, API-Fehler, Hook-Ereignisse
-
-Der Parser liegt in [`src/lib/claude/parser.ts`](src/lib/claude/parser.ts); die
-Formatbesonderheiten stehen oben in der Datei.
-
-## Live-Events per Hook
-
-[`scripts/hook.ts`](scripts/hook.ts) liest den Hook-Payload von stdin und schickt ihn
-per POST an `/api/events`. Es läuft direkt mit Node ≥ 23.6 (ohne Build), hat ein
-Timeout von 1,5 s und beendet sich immer mit Exit-Code 0 – ein nicht laufendes
-Dashboard bremst oder blockiert Claude Code also nicht.
-
-Zum Aktivieren in `~/.claude/settings.json` (oder projektbezogen in
-`.claude/settings.json`) unter `hooks` eintragen und `/ABSOLUTER/PFAD` ersetzen.
-Bereits vorhandene Hooks bleiben erhalten; die Einträge werden nur ergänzt:
-
-```json
-{
-  "hooks": {
-    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }],
-    "PreToolUse":       [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }],
-    "PostToolUse":      [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }],
-    "Notification":     [{ "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }],
-    "SubagentStop":     [{ "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }],
-    "Stop":             [{ "hooks": [{ "type": "command", "command": "node /ABSOLUTER/PFAD/agent-replay/scripts/hook.ts" }] }]
-  }
-}
-```
-
-Läuft das Dashboard auf einem anderen Port, `AGENT_REPLAY_URL` setzen, z. B.
-`"command": "AGENT_REPLAY_URL=http://127.0.0.1:4000/api/events node …/scripts/hook.ts"`.
-
-Testen ohne Claude Code:
-
-```bash
-echo '{"hook_event_name":"UserPromptSubmit","session_id":"demo","prompt":"hallo"}' | node scripts/hook.ts
-curl 'http://127.0.0.1:3000/api/events?sessionId=demo'
-```
-
-> Hinweis: Hook-Payloads enthalten Tool-Inputs und -Outputs (also ggf. Dateiinhalte
-> und Befehlsausgaben). Sie bleiben im Speicher des lokalen Servers, der nur an
-> 127.0.0.1 gebunden ist.
+[MIT](LICENSE)
