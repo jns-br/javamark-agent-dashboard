@@ -4,8 +4,8 @@ Lokales Dashboard, das sichtbar macht, was ein Coding Agent tut: Session auswäh
 Session-Infos (Tokens, Tool-Usage, Dauer, Modell) ansehen und die Session als Replay
 abspielen. Quelle ist zunächst Claude Code, OpenCode folgt.
 
-**Stand: Schritt 1** – Event-Schema, Transcript-Parser, API und Hook für Live-Events.
-Eine Oberfläche gibt es noch nicht.
+**Stand:** Dashboard mit Session-Auswahl, Kennzahlen und Timeline; Live-Updates per
+SSE (Transcript-Änderungen und Hook-Events), Hook-Events persistiert in SQLite.
 
 ## Start
 
@@ -27,7 +27,22 @@ Die Transcripts werden aus `~/.claude/projects/*/*.jsonl` gelesen. Mit
 | `GET /api/sessions` | Alle Sessions mit Zusammenfassung (Titel, Projekt, Start/Ende, Dauer, Modelle, Token-Summen, Tool-Statistik, geänderte Dateien), neueste zuerst |
 | `GET /api/sessions/[id]` | `{ summary, events }` – alle Events einer Session chronologisch |
 | `POST /api/events` | Nimmt Claude-Code-Hook-Payloads entgegen (siehe unten) |
-| `GET /api/events?sessionId=…&since=<ISO>` | Live-Events aus dem Speicher (gehen beim Neustart verloren) |
+| `GET /api/events?sessionId=…&since=<seq>` | Persistierte Live-Events (SQLite), inkrementell ab Sequenznummer |
+| `GET /api/stream?sessionId=…` | Server-Sent Events: `live` (neues/aktualisiertes Hook-Event), `session-updated` (Transcript-Datei geändert), `ping` |
+
+`/api/sessions/[id]` liefert die Transcript-Events zusammengeführt mit den Live-Events
+(Duplikate werden über Tool-Use-ID bzw. Prompt-Text erkannt). Eine Session gilt als
+**live**, wenn ihr Transcript oder ein Hook-Event in den letzten 2 Minuten aktiv war.
+
+## Live-Updates und Persistenz
+
+- Das Dashboard hält eine SSE-Verbindung zu `/api/stream` und lädt die Ansicht neu,
+  sobald sich ein Transcript ändert oder ein Hook-Event ankommt. Das funktioniert auch
+  **ohne** Hook, weil der Server die Transcript-Dateien beobachtet (Polling alle 1,5 s,
+  nur solange ein Client verbunden ist). Der Hook macht es schneller und liefert
+  laufende Tool-Calls, bevor sie im Transcript stehen.
+- Hook-Events landen in SQLite (`node:sqlite`, kein natives Build nötig) unter
+  `data/agent-replay.db` (per `AGENT_REPLAY_DB` änderbar, `data/` ist gitignored).
 
 ## Event-Schema
 

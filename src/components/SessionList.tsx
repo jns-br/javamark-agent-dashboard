@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LiveBadge } from "./LiveUpdates";
 import type { SessionListItem } from "@/lib/claude/store";
 import { formatDate, formatDuration, formatTokens, projectName, totalTokens } from "@/lib/format";
 
@@ -17,7 +18,10 @@ export function SessionList({ sessions, selectedId }: { sessions: SessionListIte
                 : "border-transparent hover:border-zinc-800 hover:bg-zinc-900"
             }`}
           >
-            <div className="line-clamp-2 text-sm font-medium text-zinc-100">{s.title}</div>
+            <div className="flex items-start gap-2">
+              <div className="line-clamp-2 flex-1 text-sm font-medium text-zinc-100">{s.title}</div>
+              {s.live && <LiveBadge />}
+            </div>
             <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500">
               <span className="truncate rounded bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
                 {projectName(s.cwd)}

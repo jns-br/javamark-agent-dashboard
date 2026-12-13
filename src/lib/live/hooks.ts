@@ -32,7 +32,7 @@ function stringify(v: unknown): string {
 export function hookPayloadToEvent(
   p: HookPayload,
   receivedAt: string,
-  seq: number,
+  seq: number | string,
 ): SessionEvent | undefined {
   const sessionId = p.session_id;
   const kind = p.hook_event_name;
@@ -42,6 +42,7 @@ export function hookPayloadToEvent(
     timestamp: receivedAt,
     source: "claude-code" as const,
     agentId: p.agent_id,
+    origin: "hook" as const,
   };
   const fallbackId = `live:${seq}`;
 

@@ -4,6 +4,7 @@ import { formatDate, projectName } from "@/lib/format";
 import { SessionList } from "@/components/SessionList";
 import { SessionOverview } from "@/components/SessionOverview";
 import { Timeline } from "@/components/Timeline";
+import { LiveBadge, LiveUpdates } from "@/components/LiveUpdates";
 
 type SearchParams = PageProps<"/">["searchParams"];
 
@@ -35,6 +36,7 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
     <div className="mx-auto max-w-6xl space-y-6 px-8 py-6">
       <header>
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+          {session.live && <LiveBadge />}
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-300">{projectName(s.cwd)}</span>
           {s.gitBranch && <span className="font-mono">⎇ {s.gitBranch}</span>}
           <span>{formatDate(s.startedAt)}</span>
@@ -66,6 +68,9 @@ export default function Home({ searchParams }: PageProps<"/">) {
             agent<span className="text-violet-400">·</span>replay
           </h1>
           <p className="text-xs text-zinc-500">Was macht mein Coding Agent?</p>
+          <div className="mt-2">
+            <LiveUpdates />
+          </div>
         </header>
         <div className="flex-1 overflow-y-auto">
           <Suspense fallback={<Loading label="Sessions werden geladen…" />}>

@@ -116,6 +116,11 @@ export function Timeline({ events }: { events: SessionEvent[] }) {
                 {st.label}
               </span>
               <div className="min-w-0 flex-1">
+                {e.origin === "hook" && (
+                  <span className="mr-2 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                    hook
+                  </span>
+                )}
                 {e.agentId && (
                   <span className="mr-2 rounded bg-pink-500/15 px-1.5 py-0.5 font-mono text-[10px] text-pink-300">
                     {e.agentId}

@@ -44,6 +44,8 @@ interface BaseEvent {
   source: AgentSource;
   /** Set for events produced inside a subagent; undefined for the main agent. */
   agentId?: string;
+  /** Where the event came from: the transcript file or a live hook (default: transcript). */
+  origin?: "transcript" | "hook";
 }
 
 export interface SessionStartEvent extends BaseEvent {
@@ -160,6 +162,13 @@ export interface SessionSummary {
   assistantMessageCount: number;
   subagentCount: number;
   filesChanged: string[];
+}
+
+export interface SessionActivity {
+  /** Last time the transcript changed or a live event arrived. */
+  lastActivityAt?: string;
+  /** True while the session shows activity within the live window. */
+  live: boolean;
 }
 
 export interface ParsedSession {

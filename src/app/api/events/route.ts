@@ -17,9 +17,10 @@ export async function POST(req: NextRequest) {
   return Response.json({ ok: true, event });
 }
 
-/** Lists live events, optionally filtered: ?sessionId=…&since=<ISO timestamp> */
+/** Lists persisted live events: ?sessionId=…&since=<seq> */
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
-  const events = liveEvents(sp.get("sessionId") ?? undefined, sp.get("since") ?? undefined);
-  return Response.json({ events });
+  const since = Number(sp.get("since") ?? 0);
+  const rows = liveEvents(sp.get("sessionId") ?? undefined, Number.isFinite(since) ? since : 0);
+  return Response.json({ events: rows.map((r) => r.event), lastSeq: rows.at(-1)?.seq ?? since });
 }
