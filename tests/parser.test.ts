@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildSession, parseTranscript, toolResultText } from "@/lib/claude/parser";
+import { buildSession, parseTranscript, promptTitle, toolResultText } from "@/lib/claude/parser";
 import type { FileChangeEvent, SessionEvent, ToolCallEvent } from "@/lib/schema";
 
 const fixture = (name: string) =>
@@ -168,5 +168,14 @@ describe("toolResultText", () => {
         { type: "image", source: {} },
       ]),
     ).toBe("a\n[image]");
+  });
+});
+
+describe("promptTitle", () => {
+  it("strips reminders and XML wrappers", () => {
+    expect(
+      promptTitle('<system-reminder>ctx</system-reminder><wake reason="x"><message id="1">Baue  ein\nDashboard</message></wake>'),
+    ).toBe("Baue ein Dashboard");
+    expect(promptTitle("<a></a>")).toBeUndefined();
   });
 });

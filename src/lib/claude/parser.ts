@@ -328,6 +328,19 @@ export function sortEvents<T extends { timestamp: string }>(events: T[]): T[] {
     .map((x) => x.e);
 }
 
+/**
+ * Turns a raw prompt into a readable one-line title: drops injected
+ * <system-reminder> blocks and strips XML-ish wrappers (e.g. remote-session envelopes).
+ */
+export function promptTitle(text: string, max = 80): string | undefined {
+  const cleaned = text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned ? cleaned.slice(0, max) : undefined;
+}
+
 export function summarize(id: string, events: SessionEvent[], meta: TranscriptMeta): SessionSummary {
   let tokens = emptyUsage();
   const tokensByModel: Record<string, TokenUsage> = {};
@@ -385,7 +398,7 @@ export function summarize(id: string, events: SessionEvent[], meta: TranscriptMe
   const title =
     meta.customTitle ??
     meta.aiTitle ??
-    (firstPrompt ? firstPrompt.replace(/\s+/g, " ").trim().slice(0, 80) : undefined) ??
+    (firstPrompt ? promptTitle(firstPrompt) : undefined) ??
     id;
 
   return {
