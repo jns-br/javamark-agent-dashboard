@@ -4,9 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import type { NodeDetails, DetailEvent } from "@/lib/node-details";
 import { formatDuration, formatTokens, shortPath, toolInputSummary } from "@/lib/format";
 import { FullText } from "./FullText";
-import { Splitter, useStoredNumber } from "./Splitter";
-
-const INSPECTOR = { default: 440, min: 320, max: 960 };
 import { fullTextRef } from "@/lib/fulltext-ref";
 
 type State = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; data: NodeDetails };
@@ -79,7 +76,7 @@ function EventItem({
             text={e.text}
             limit={12_000}
             source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }}
-            className="max-w-[110ch] whitespace-pre-wrap text-sm text-zinc-200"
+            className="whitespace-pre-wrap text-sm text-zinc-200"
           />
           {jump}
         </Block>
@@ -93,7 +90,7 @@ function EventItem({
               text={e.text}
               limit={12_000}
               source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }}
-              className="max-w-[110ch] whitespace-pre-wrap italic"
+              className="whitespace-pre-wrap italic"
             />
           </div>
         </details>
@@ -170,7 +167,6 @@ export function NodeDetailPanel({
   onJump: (eventId: string) => void;
 }) {
   const [attempt, setAttempt] = useState(0);
-  const [width, setWidth] = useStoredNumber("agent-dashboard.inspector", INSPECTOR.default, INSPECTOR.min, INSPECTOR.max);
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => headingRef.current?.focus(), [nodeId]);
   const [state, setState] = useState<State>({ status: "loading" });
@@ -204,21 +200,7 @@ export function NodeDetailPanel({
       role="complementary"
       aria-labelledby="node-detail-title"
       aria-label="Agent Inspector"
-      style={{ width: `min(${width}px, 92%)` }}
-      className="absolute inset-y-0 right-0 z-20 flex flex-col border-l border-zinc-800 bg-zinc-950/95 shadow-2xl backdrop-blur">
-      <Splitter
-        label="Width of the Agent Inspector"
-        value={width}
-        min={INSPECTOR.min}
-        max={INSPECTOR.max}
-        step={24}
-        valueText={`${Math.round(width)} px`}
-        invert
-        onChange={(v) => setWidth(v)}
-        onReset={() => setWidth(null)}
-        toValue={(start, dx) => start + dx}
-        className="absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize"
-      />
+      className="absolute inset-y-0 right-0 z-20 flex w-[min(440px,90%)] flex-col border-l border-zinc-800 bg-zinc-950/95 shadow-2xl backdrop-blur">
       <header className="flex items-start gap-2 border-b border-zinc-800 px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
