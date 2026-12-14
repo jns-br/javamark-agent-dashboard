@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 
 /**
@@ -9,6 +9,10 @@ import { useEffect, useRef, useState, useTransition } from "react";
  */
 export function LiveUpdates({ throttleMs = 1500 }: { throttleMs?: number }) {
   const router = useRouter();
+  // Only changes of the shown project (and the open session) refresh the page.
+  const params = useSearchParams();
+  const project = params.get("project") ?? "";
+  const selected = params.get("s") ?? "";
   const [state, setState] = useState<"connecting" | "open" | "error">("connecting");
   const [lastUpdate, setLastUpdate] = useState<number>();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -20,7 +24,10 @@ export function LiveUpdates({ throttleMs = 1500 }: { throttleMs?: number }) {
   }, [pending]);
 
   useEffect(() => {
-    const es = new EventSource("/api/stream");
+    const q = new URLSearchParams();
+    if (project) q.set("project", project);
+    if (selected) q.set("s", selected);
+    const es = new EventSource(`/api/stream${q.size ? `?${q}` : ""}`);
     // While the user navigates (clicked a link, URL not changed yet) a refresh would
     // compete with the navigation for the server: wait until it has landed.
     let clickedAt = 0;
@@ -57,8 +64,12 @@ export function LiveUpdates({ throttleMs = 1500 }: { throttleMs?: number }) {
       clearTimeout(timer.current);
       timer.current = undefined;
     };
-  }, [router, throttleMs]);
+  }, [router, throttleMs, project, selected]);
 
+  return <LiveStatus state={state} lastUpdate={lastUpdate} />;
+}
+
+export function LiveStatus({ state, lastUpdate }: { state: "connecting" | "open" | "error"; lastUpdate?: number }) {
   const color = state === "open" ? "bg-emerald-400" : state === "error" ? "bg-red-500" : "bg-amber-400";
   return (
     <span className="flex items-center gap-1.5 text-[11px] text-zinc-400" title="Agent Live: connection to the dashboard server (transcripts and Claude Code hooks)">
