@@ -52,6 +52,25 @@ hooks fire with the install scope:
 The scope only decides which sessions send live events. The dashboard itself
 always lists all sessions it finds in the transcript folder.
 
+## Updating
+
+Run the same command again:
+
+```bash
+npx github:mgoericke/javamark-agent-dashboard
+```
+
+npx fetches the latest commit each time. The CLI notices that the sources changed
+and builds the new version once (about 30 s); old builds in
+`~/.javamark-agent-dashboard/app/` are removed. If an older dashboard is still
+running on the port, the CLI says so and stops: quit the old one first (Ctrl+C in its
+terminal). The version, commit and build are printed at startup and shown under the
+title in the sidebar.
+
+If npx ever keeps an old copy, clear its cache and run again:
+`rm -rf ~/.npm/_npx && npx github:mgoericke/javamark-agent-dashboard`.
+`--rebuild` forces a fresh build of the current copy.
+
 ## The dashboard is built from named pieces
 
 - **Agent Flow:** an animated graph of the session: prompts, agent turns, tools grouped

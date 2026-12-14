@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { limits } from "@/lib/limits";
+import { buildInfo } from "@/lib/build-info";
 import { getSession, listSessions } from "@/lib/claude/store";
 import { formatDate, projectName } from "@/lib/format";
 import { SessionList } from "@/components/SessionList";
@@ -126,6 +127,9 @@ export default function Home({ searchParams }: PageProps<"/">) {
             <span className="text-zinc-500">javamark</span> agent<span className="text-violet-400">·</span>dashboard
           </h1>
           <p className="text-xs text-zinc-400">What is my coding agent doing?</p>
+          <p className="mt-0.5 font-mono text-[10px] text-zinc-500" title="Version · commit · build">
+            {buildInfo().label}
+          </p>
           <div className="mt-2">
             <LiveUpdates />
           </div>

@@ -8,7 +8,8 @@
  * the browser. Live hook events are stored in ~/.javamark-agent-dashboard/.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -59,6 +60,46 @@ for (const [flag, name] of [
   if (i >= 0 && args[i + 1]) env[name] = flag === "--projects" ? path.resolve(args[i + 1]) : args[i + 1];
 }
 
+/** Files the app is built from; their hash decides whether a build is current. */
+const APP_FILES = ["src", "public", "package.json", "next.config.ts", "tsconfig.json", "next-env.d.ts"];
+
+function hashSources(dir) {
+  const h = createHash("sha256");
+  const walk = (rel) => {
+    const abs = path.join(dir, rel);
+    if (!existsSync(abs)) return;
+    if (statSync(abs).isDirectory()) {
+      for (const name of readdirSync(abs).sort()) walk(path.join(rel, name));
+    } else {
+      h.update(rel.split(path.sep).join("/")).update("\0").update(readFileSync(abs)).update("\0");
+    }
+  };
+  APP_FILES.forEach(walk);
+  return h.digest("hex").slice(0, 12);
+}
+
+/** Git commit of this copy: from npx's lock file (github: installs) or the local checkout. */
+function gitCommit() {
+  try {
+    const lock = JSON.parse(readFileSync(path.join(root, "..", "..", "package-lock.json"), "utf8"));
+    const resolved = lock.packages?.["node_modules/javamark-agent-dashboard"]?.resolved ?? "";
+    const m = /#([0-9a-f]{7,40})$/.exec(resolved);
+    if (m) return m[1].slice(0, 7);
+  } catch {
+    // not installed by npx
+  }
+  const r = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : undefined;
+}
+
+const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+const sourceHash = hashSources(root);
+const commit = gitCommit();
+const buildLabel = `v${version}${commit ? ` · ${commit}` : ""} · build ${sourceHash.slice(0, 7)}`;
+env.AGENT_DASHBOARD_VERSION = version;
+env.AGENT_DASHBOARD_BUILD = sourceHash;
+if (commit) env.AGENT_DASHBOARD_COMMIT = commit;
+
 function openBrowser(target) {
   if (args.includes("--no-open")) return;
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
@@ -66,30 +107,42 @@ function openBrowser(target) {
   spawn(cmd, cmdArgs, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
 }
 
-async function alreadyRunning() {
+/** The health answer of a dashboard on our port, if one is running. */
+async function running() {
   try {
     const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(800) });
     const body = await res.json();
-    return body?.app === "javamark-agent-dashboard";
+    return body?.app === "javamark-agent-dashboard" ? body : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 async function waitForServer(timeoutMs = 60_000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (await alreadyRunning()) return true;
+    if ((await running())?.build === sourceHash) return true;
     await new Promise((r) => setTimeout(r, 400));
   }
   return false;
 }
 
-if (await alreadyRunning()) {
-  console.log(`▸ Dashboard already running at ${url}`);
-  openBrowser(url);
-  process.exit(0);
+const current = await running();
+if (current) {
+  if (current.build === sourceHash) {
+    console.log(`▸ Dashboard ${buildLabel} already running at ${url}`);
+    openBrowser(url);
+    process.exit(0);
+  }
+  const old = current.version ? `v${current.version}${current.commit ? ` · ${current.commit}` : ""}` : "an older version";
+  console.error(
+    `✖ ${old} of the dashboard is still running at ${url}.\n` +
+      `  Stop it first (Ctrl+C in its terminal, or: kill $(lsof -ti tcp:${port} -sTCP:LISTEN)), then run this again.\n` +
+      `  Or start ${buildLabel} next to it: --port ${port + 1}`,
+  );
+  process.exit(1);
 }
+console.log(`▸ javamark agent dashboard ${buildLabel}`);
 
 /**
  * Next.js can't build an app that lives inside node_modules (where npx installs
@@ -99,15 +152,20 @@ if (await alreadyRunning()) {
 function appDirectory() {
   const parent = path.dirname(root);
   if (path.basename(parent) !== "node_modules") return root;
-  const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-  const dir = path.join(home, "app", version);
+  // One folder per source hash: a new download never reuses an old build.
+  const appsDir = path.join(home, "app");
+  const dir = path.join(appsDir, `${version}-${sourceHash}`);
   if (args.includes("--rebuild") || !existsSync(path.join(dir, ".next", "BUILD_ID"))) {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
-    for (const f of ["src", "public", "package.json", "next.config.ts", "tsconfig.json", "next-env.d.ts"]) {
+    for (const f of APP_FILES) {
       if (existsSync(path.join(root, f))) cpSync(path.join(root, f), path.join(dir, f), { recursive: true });
     }
     symlinkSync(parent, path.join(dir, "node_modules"), "junction");
+  }
+  // Older builds are useless now (and big): remove them.
+  for (const name of existsSync(appsDir) ? readdirSync(appsDir) : []) {
+    if (name !== path.basename(dir)) rmSync(path.join(appsDir, name), { recursive: true, force: true });
   }
   // Turbopack only resolves files below its root: use the common ancestor.
   const a = dir.split(path.sep);
@@ -119,10 +177,14 @@ function appDirectory() {
 }
 const appDir = appDirectory();
 
-if (args.includes("--rebuild") || !existsSync(path.join(appDir, ".next", "BUILD_ID"))) {
-  console.log("▸ Building the dashboard (first run only, ~30 s)…");
+// The stamp records which sources a build came from (also for builds inside a git checkout).
+const stamp = path.join(appDir, ".next", "javamark-build.txt");
+const stale = !existsSync(path.join(appDir, ".next", "BUILD_ID")) || !existsSync(stamp) || readFileSync(stamp, "utf8") !== sourceHash;
+if (args.includes("--rebuild") || stale) {
+  console.log("▸ Building the dashboard (once per version, ~30 s)…");
   const r = spawnSync(process.execPath, [nextBin, "build"], { cwd: appDir, env, stdio: "inherit" });
   if (r.status !== 0) process.exit(r.status ?? 1);
+  writeFileSync(stamp, sourceHash);
 }
 
 console.log(`▸ Starting on ${url}`);
