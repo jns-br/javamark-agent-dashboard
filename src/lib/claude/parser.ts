@@ -259,6 +259,7 @@ export class TranscriptParser {
         this.pendingTools.delete(m[1]);
         call.output = note;
         call.omittedBytes = bytes;
+        call.omittedField = "output";
         call.truncated = true;
         call.isError = /"is_error":true/.test(head);
         if (timestamp) {
@@ -275,7 +276,7 @@ export class TranscriptParser {
     if (!tool || !timestamp) return;
     const call: ToolCallEvent = {
       id: tool[1], sessionId, timestamp, source: SOURCE, agentId: this.opts.agentId,
-      kind: "tool_call", toolUseId: tool[1], name: tool[2], input: { note }, truncated: true, omittedBytes: bytes,
+      kind: "tool_call", toolUseId: tool[1], name: tool[2], input: { note }, truncated: true, omittedBytes: bytes, omittedField: "input",
     };
     this.pendingTools.set(tool[1], call);
     this.push(call);

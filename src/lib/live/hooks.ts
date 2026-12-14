@@ -74,6 +74,7 @@ export function hookPayloadToEvent(
         ...(done
           ? {
               output: stringify(p.tool_response ?? p.error ?? ""),
+              ...(stringify(p.tool_response ?? p.error ?? "").endsWith("… (truncated)") ? { truncated: true } : {}),
               isError: kind === "PostToolUseFailure",
               completedAt: receivedAt,
             }

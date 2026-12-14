@@ -197,6 +197,12 @@ async function mapLimit<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): 
   return out;
 }
 
+/** Path of a session's main transcript, if there is one. */
+export async function transcriptFile(sessionId: string): Promise<string | undefined> {
+  if (!isValidSessionId(sessionId)) return undefined;
+  return (await listTranscriptFiles()).find((f) => f.sessionId === sessionId)?.file;
+}
+
 /** mtime:size per session, used by the live watcher to detect transcript changes. */
 export async function transcriptFingerprints(): Promise<Map<string, string>> {
   const files = await listTranscriptFiles();

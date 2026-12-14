@@ -86,6 +86,8 @@ export interface ToolCallEvent extends BaseEvent {
   completedAt?: string;
   /** Size of a result line that was too large to load (see AGENT_DASHBOARD_MAX_LINE_MB). */
   omittedBytes?: number;
+  /** Which side of the call that line held. */
+  omittedField?: "input" | "output";
 }
 
 export type FileOperation = "create" | "edit" | "write" | "delete";

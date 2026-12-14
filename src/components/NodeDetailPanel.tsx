@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { NodeDetails, DetailEvent } from "@/lib/node-details";
 import { formatDuration, formatTokens, shortPath, toolInputSummary } from "@/lib/format";
+import { FullText } from "./FullText";
+import { fullTextRef } from "@/lib/fulltext-ref";
 
 type State = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; data: NodeDetails };
 
@@ -36,7 +38,24 @@ const Pre = ({ children, error }: { children: React.ReactNode; error?: boolean }
   </pre>
 );
 
-function EventItem({ e, onJump, single, cwd }: { e: DetailEvent; onJump: (id: string) => void; single: boolean; cwd?: string }) {
+const preClass = (error?: boolean) =>
+  `max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg p-2.5 font-mono text-[11px] ${
+    error ? "bg-red-950/40 text-red-200" : "bg-black/40 text-zinc-300"
+  }`;
+
+function EventItem({
+  e,
+  onJump,
+  single,
+  cwd,
+  sessionId,
+}: {
+  e: DetailEvent;
+  onJump: (id: string) => void;
+  single: boolean;
+  cwd?: string;
+  sessionId: string;
+}) {
   const jump = (
     <button onClick={() => onJump(e.id)} className="text-[11px] text-zinc-400 hover:text-violet-300">
       in timeline ↓
@@ -46,14 +65,19 @@ function EventItem({ e, onJump, single, cwd }: { e: DetailEvent; onJump: (id: st
     case "user_prompt":
       return (
         <Block label={single ? undefined : "Prompt"} tone="sky">
-          <Pre>{e.text}</Pre>
+          <FullText text={e.text} limit={12_000} source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }} as="pre" className={preClass()} />
           {jump}
         </Block>
       );
     case "assistant_message":
       return (
         <Block label="Reply" tone="violet">
-          <p className="whitespace-pre-wrap text-sm text-zinc-200">{e.text}</p>
+          <FullText
+            text={e.text}
+            limit={12_000}
+            source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }}
+            className="whitespace-pre-wrap text-sm text-zinc-200"
+          />
           {jump}
         </Block>
       );
@@ -61,7 +85,14 @@ function EventItem({ e, onJump, single, cwd }: { e: DetailEvent; onJump: (id: st
       return (
         <details className="text-sm text-zinc-400">
           <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-wide">Thinking</summary>
-          <p className="mt-1 whitespace-pre-wrap italic">{e.text}</p>
+          <div className="mt-1">
+            <FullText
+              text={e.text}
+              limit={12_000}
+              source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }}
+              className="whitespace-pre-wrap italic"
+            />
+          </div>
         </details>
       );
     case "tool_call":
@@ -77,11 +108,21 @@ function EventItem({ e, onJump, single, cwd }: { e: DetailEvent; onJump: (id: st
           </summary>
           <div className="mt-2 space-y-2">
             <Block label="Input">
-              <Pre>{JSON.stringify(e.input, null, 2)}</Pre>
+              <FullText
+                text={JSON.stringify(e.input, null, 2) ?? ""}
+                limit={12_000}
+                source={{ sessionId, event: fullTextRef(e, "input"), field: "input" }}
+                as="pre" className={preClass()}
+              />
             </Block>
             {e.output !== undefined && (
               <Block label="Output">
-                <Pre error={e.isError}>{e.output || "(no output)"}</Pre>
+                <FullText
+                  text={e.output || "(no output)"}
+                  limit={12_000}
+                  source={{ sessionId, event: fullTextRef(e, "output"), field: "output" }}
+                  as="pre" className={preClass(e.isError)}
+                />
               </Block>
             )}
             {jump}
@@ -92,7 +133,7 @@ function EventItem({ e, onJump, single, cwd }: { e: DetailEvent; onJump: (id: st
       return (
         <Block label={`Task · ${e.subagentType ?? "subagent"}`} tone="pink">
           {e.description && <p className="text-sm text-pink-100">{e.description}</p>}
-          {e.prompt && <Pre>{e.prompt}</Pre>}
+          {e.prompt && <FullText text={e.prompt} limit={12_000} source={{ sessionId, event: fullTextRef(e, "prompt"), field: "prompt" }} as="pre" className={preClass()} />}
         </Block>
       );
     case "file_change":
@@ -228,7 +269,16 @@ export function NodeDetailPanel({
         {data?.events.map((e) =>
           isSub && e.kind === "tool_call" ? (
             <Block key={e.id} label="Result" tone="pink">
-              <Pre error={e.isError}>{e.output ?? "running…"}</Pre>
+              {e.output === undefined ? (
+                <Pre>running…</Pre>
+              ) : (
+                <FullText
+                  text={e.output}
+                  limit={12_000}
+                  source={{ sessionId, event: fullTextRef(e, "output"), field: "output" }}
+                  as="pre" className={preClass(e.isError)}
+                />
+              )}
             </Block>
           ) : (
             <EventItem
@@ -237,6 +287,7 @@ export function NodeDetailPanel({
               onJump={onJump}
               single={data.events.length === 1 || (data.node.kind === "tool" && calls.length === 1)}
               cwd={data.cwd}
+              sessionId={sessionId}
             />
           ),
         )}

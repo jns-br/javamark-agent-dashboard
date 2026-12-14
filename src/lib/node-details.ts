@@ -4,7 +4,10 @@ import { buildFlowGraph, flowNodeEvents, type FlowNode } from "./graph";
 
 const MAX_TEXT = 12_000;
 const clip = (s: string | undefined) =>
-  s && s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT)}\n… (${s.length - MAX_TEXT} Zeichen gekürzt)` : s;
+  s && s.length > MAX_TEXT
+    ? `${s.slice(0, MAX_TEXT)}\n… (${(s.length - MAX_TEXT).toLocaleString("en-US")} more characters not loaded)`
+    : s;
+const clipped = (s: string | undefined) => Boolean(s && s.length > MAX_TEXT);
 
 export type DetailEvent = SessionEvent & { diffHtml?: string };
 
@@ -36,13 +39,13 @@ export async function nodeDetails(
       case "user_prompt":
       case "assistant_message":
       case "thinking":
-        out.push({ ...e, text: clip(e.text) ?? "" });
+        out.push({ ...e, text: clip(e.text) ?? "", truncated: e.truncated || clipped(e.text) });
         break;
       case "tool_call":
-        out.push({ ...e, output: clip(e.output) });
+        out.push({ ...e, output: clip(e.output), truncated: e.truncated || clipped(e.output) });
         break;
       case "subagent":
-        out.push({ ...e, prompt: clip(e.prompt) });
+        out.push({ ...e, prompt: clip(e.prompt), truncated: e.truncated || clipped(e.prompt) });
         break;
       case "file_change":
         out.push({

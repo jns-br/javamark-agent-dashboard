@@ -107,7 +107,7 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
       </section>
       <SessionOverview s={s} />
       <section>
-        <Timeline events={session.events} cwd={s.cwd} eventNodes={graph.eventNodes} />
+        <Timeline sessionId={s.id} events={session.events} cwd={s.cwd} eventNodes={graph.eventNodes} />
       </section>
     </div>
   );

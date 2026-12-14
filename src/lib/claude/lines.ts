@@ -6,9 +6,10 @@
  */
 import { createReadStream } from "node:fs";
 
+/** `offset` is the byte position of the line in the file. */
 export type Line =
-  | { text: string; oversized?: undefined }
-  | { oversized: true; head: string; tail: string; bytes: number };
+  | { text: string; offset: number; oversized?: undefined }
+  | { oversized: true; head: string; tail: string; bytes: number; offset: number };
 
 const HEAD = 64 * 1024;
 const TAIL = 8 * 1024;
@@ -21,10 +22,12 @@ export async function* readLines(file: string, maxLineBytes: number): AsyncGener
   let over = false;
   let head: Buffer | undefined;
   let tail = Buffer.alloc(0);
+  let pos = 0; // bytes consumed so far
+  let lineStart = 0;
 
   const finishLine = (): Line | undefined => {
     if (over) {
-      const line: Line = { oversized: true, head: head!.toString("utf8"), tail: tail.toString("utf8"), bytes: size };
+      const line: Line = { oversized: true, head: head!.toString("utf8"), tail: tail.toString("utf8"), bytes: size, offset: lineStart };
       over = false;
       head = undefined;
       tail = Buffer.alloc(0);
@@ -36,7 +39,7 @@ export async function* readLines(file: string, maxLineBytes: number): AsyncGener
     const text = (parts.length === 1 ? parts[0] : Buffer.concat(parts)).toString("utf8");
     parts = [];
     size = 0;
-    return { text };
+    return { text, offset: lineStart };
   };
 
   const append = (chunk: Buffer) => {
@@ -64,9 +67,11 @@ export async function* readLines(file: string, maxLineBytes: number): AsyncGener
       const line = finishLine();
       if (line) yield line;
       start = nl + 1;
+      lineStart = pos + start;
     }
     // Copy: the stream may reuse its buffer.
     if (start < chunk.length) append(Buffer.from(chunk.subarray(start)));
+    pos += chunk.length;
   }
   const last = finishLine();
   if (last) yield last;

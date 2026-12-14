@@ -115,6 +115,14 @@ it runs with Node's default memory even with hundreds of sessions. A session tha
 hit a limit shows a note under its title, and shortened texts end with
 "… (N more characters not loaded)".
 
+Shortened texts (tool output and input, prompts, replies, thinking, subagent tasks)
+have a **Load full text** button in the Agent Timeline and the Agent Inspector. It
+reads just that one field from the transcript, 256 KB at a time, without loading the
+session again; **Download** saves the whole field as a file. Tool results whose
+transcript line was skipped as too large offer **Download raw transcript line**
+instead. Live hook events are shortened when they are stored, so their full text
+is not available.
+
 | Flag | Variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `--max-line-mb` | `AGENT_DASHBOARD_MAX_LINE_MB` | `8` | Transcript lines above this size are skipped; their tool call is marked as not loaded |
@@ -167,6 +175,7 @@ Built with [Next.js](https://nextjs.org), [React Flow](https://reactflow.dev),
 | `GET /api/sessions` | All sessions with summaries, newest first |
 | `GET /api/sessions/[id]` | `{ summary, events }` of one session |
 | `GET /api/sessions/[id]/nodes/[nodeId]` | What was processed in one graph node |
+| `GET /api/sessions/[id]/text?event=…&field=output\|input\|text\|prompt` | Full text of one shortened field: `&offset=&length=` for a chunk, `&download=1` for a file, `&raw=1` for a skipped transcript line |
 | `POST /api/events` | Receives Claude Code hook payloads |
 | `GET /api/events?sessionId=…&since=<seq>` | Stored live events, incrementally |
 | `GET /api/stream` | Server-Sent Events: `live`, `session-updated`, `ping` |

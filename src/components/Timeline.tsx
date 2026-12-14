@@ -1,6 +1,8 @@
 import type { SessionEvent } from "@/lib/schema";
-import { formatDuration, formatOffset, middleTruncate, shortPath, toolInputSummary, truncate } from "@/lib/format";
+import { formatDuration, formatOffset, middleTruncate, shortPath, toolInputSummary } from "@/lib/format";
 import { DiffView } from "./DiffView";
+import { FullText } from "./FullText";
+import { clipText, fullTextRef } from "@/lib/fulltext-ref";
 import { ShowInGraph, TimelineFilter, type TimelineFilterKind } from "./TimelineFilter";
 
 const STYLE: Record<string, { label: string; dot: string; text: string }> = {
@@ -14,32 +16,21 @@ const STYLE: Record<string, { label: string; dot: string; text: string }> = {
   system: { label: "System", dot: "bg-zinc-600", text: "text-zinc-400" },
 };
 
-/** Long texts start collapsed so the timeline stays scannable. */
-function LongText({ text, className }: { text: string; className: string }) {
-  if (text.length <= 600) return <p className={`whitespace-pre-wrap ${className}`}>{text}</p>;
-  return (
-    <details className={className}>
-      <summary className="cursor-pointer whitespace-pre-wrap">
-        {text.slice(0, 400)}… <span className="text-xs text-zinc-400">({text.length.toLocaleString("en-US")} chars, expand)</span>
-      </summary>
-      <p className="mt-1 whitespace-pre-wrap">{truncate(text.slice(400), 8000)}</p>
-    </details>
-  );
-}
-
-function Body({ e, cwd }: { e: SessionEvent; cwd?: string }) {
+function Body({ e, cwd, sessionId }: { e: SessionEvent; cwd?: string; sessionId: string }) {
   switch (e.kind) {
     case "session_start":
       return <span className="font-mono text-xs text-zinc-400">{e.cwd && shortPath(e.cwd)} {e.gitBranch && `· ${e.gitBranch}`}</span>;
     case "user_prompt":
-      return <LongText text={e.text} className="text-sm text-zinc-100" />;
+      return <FullText {...clipText(e.text, 600)} limit={600} source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }} as="p" className="whitespace-pre-wrap text-sm text-zinc-100" />;
     case "assistant_message":
-      return <LongText text={e.text} className="text-sm text-zinc-300" />;
+      return <FullText {...clipText(e.text, 600)} limit={600} source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }} as="p" className="whitespace-pre-wrap text-sm text-zinc-300" />;
     case "thinking":
       return (
         <details className="text-sm text-zinc-500">
           <summary className="cursor-pointer italic text-zinc-400">{e.text.slice(0, 120)}…</summary>
-          <p className="mt-1 whitespace-pre-wrap">{truncate(e.text, 6000)}</p>
+          <div className="mt-1">
+            <FullText {...clipText(e.text, 6000)} limit={6000} source={{ sessionId, event: fullTextRef(e, "text"), field: "text" }} as="p" className="whitespace-pre-wrap" />
+          </div>
         </details>
       );
     case "tool_call":
@@ -54,17 +45,20 @@ function Body({ e, cwd }: { e: SessionEvent; cwd?: string }) {
             </span>
           </summary>
           <div className="mt-2 grid gap-2">
-            <pre className="max-h-64 overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
-              {truncate(JSON.stringify(e.input, null, 2), 4000)}
-            </pre>
+            <FullText
+              {...clipText(JSON.stringify(e.input, null, 2) ?? "", 4000)}
+              limit={4000}
+              source={{ sessionId, event: fullTextRef(e, "input"), field: "input" }}
+              as="pre" className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg p-3 font-mono text-xs bg-zinc-950 text-zinc-300"
+            />
             {e.output !== undefined && (
-              <pre
-                className={`max-h-80 overflow-auto rounded-lg p-3 font-mono text-xs ${
-                  e.isError ? "bg-red-950/40 text-red-200" : "bg-zinc-950 text-zinc-400"
-                }`}
-              >
-                {truncate(e.output, 6000) || "(no output)"}
-              </pre>
+              <FullText
+                {...clipText(e.output || "(no output)", 6000)}
+                limit={6000}
+                source={{ sessionId, event: fullTextRef(e, "output"), field: "output" }}
+                as="pre"
+                className={`max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg p-3 font-mono text-xs ${e.isError ? "bg-red-950/40 text-red-200" : "bg-zinc-950 text-zinc-400"}`}
+              />
             )}
           </div>
         </details>
@@ -121,10 +115,12 @@ const FILTER_KIND: Partial<Record<SessionEvent["kind"], TimelineFilterKind>> = {
 const filterKind = (e: SessionEvent) => (e.kind === "user_prompt" && e.agentId ? undefined : FILTER_KIND[e.kind]);
 
 export function Timeline({
+  sessionId,
   events,
   cwd,
   eventNodes = {},
 }: {
+  sessionId: string;
   events: SessionEvent[];
   cwd?: string;
   eventNodes?: Record<string, string>;
@@ -175,7 +171,7 @@ export function Timeline({
                       {e.agentId}
                     </span>
                   )}
-                  <Body e={e} cwd={cwd} />
+                  <Body e={e} cwd={cwd} sessionId={sessionId} />
                 </div>
                 {eventNodes[e.id] && <ShowInGraph eventId={e.id} />}
               </div>
