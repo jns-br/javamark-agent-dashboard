@@ -1,10 +1,19 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { liveActivity, liveEvents } from "../live/store";
+import { limits, SUMMARY_TEXT_CHARS } from "../limits";
+import { liveActivity, liveEvents, summaryIndex } from "../live/store";
 import { mergeLiveEvents } from "../merge";
-import type { ParsedSession, SessionActivity, SessionSummary } from "../schema";
-import { buildSession, sortEvents, summarize } from "./parser";
+import type { ParsedSession, SessionActivity, SessionEvent, SessionSummary } from "../schema";
+import { readLines } from "./lines";
+import {
+  assembleSession,
+  sortEvents,
+  summarize,
+  TranscriptParser,
+  type ParseOptions,
+  type ParsedTranscript,
+} from "./parser";
 
 /** A session counts as live if it showed activity within this window. */
 export const LIVE_WINDOW_MS = 120_000;
@@ -53,7 +62,13 @@ export async function listTranscriptFiles(root = projectsDir()): Promise<Transcr
   return out;
 }
 
-async function readSubagents(t: TranscriptFile) {
+interface SubagentFile {
+  agentId: string;
+  file: string;
+  fingerprint: string;
+}
+
+async function subagentFiles(t: TranscriptFile): Promise<SubagentFile[]> {
   const dir = path.join(path.dirname(t.file), t.sessionId, "subagents");
   let names: string[];
   try {
@@ -61,25 +76,125 @@ async function readSubagents(t: TranscriptFile) {
   } catch {
     return [];
   }
-  const subs: { agentId: string; text: string }[] = [];
+  const out: SubagentFile[] = [];
   for (const name of names.filter((n) => n.endsWith(".jsonl")).sort()) {
-    const agentId = name.slice(0, -".jsonl".length).replace(/^agent-/, "");
-    subs.push({ agentId, text: await fs.readFile(/*turbopackIgnore: true*/ path.join(dir, name), "utf8") });
+    const file = path.join(dir, name);
+    try {
+      const st = await fs.stat(/*turbopackIgnore: true*/ file);
+      out.push({ agentId: name.slice(0, -".jsonl".length).replace(/^agent-/, ""), file, fingerprint: `${st.mtimeMs}:${st.size}` });
+    } catch {
+      // removed meanwhile
+    }
   }
-  return subs;
+  return out;
 }
 
-// Parsed sessions are cached per file and re-parsed when the file changes.
-const cache = new Map<string, { key: string; session: ParsedSession }>();
+/** Streams one transcript file through the parser; never reads it whole. */
+async function parseFile(file: string, opts: ParseOptions): Promise<ParsedTranscript> {
+  const parser = new TranscriptParser(opts);
+  const maxLineBytes = opts.maxLineBytes ?? limits().maxLineBytes;
+  for await (const line of readLines(file, maxLineBytes)) {
+    if (line.oversized) parser.addOversized(line.head, line.tail, line.bytes);
+    else parser.addLine(line.text);
+  }
+  return parser.result();
+}
+
+async function parseSession(t: TranscriptFile, subs: SubagentFile[], textLimit: number) {
+  const { maxLineBytes } = limits();
+  const main = await parseFile(t.file, { sessionId: t.sessionId, textLimit, maxLineBytes });
+  const parsedSubs: ParsedTranscript[] = [];
+  for (const sub of subs) {
+    parsedSubs.push(await parseFile(sub.file, { sessionId: t.sessionId, agentId: sub.agentId, textLimit, maxLineBytes }));
+  }
+  const session = assembleSession(t.sessionId, main, parsedSubs);
+  const approxBytes = session.events.reduce((n, e) => n + approxSize(e), 0);
+  return { session, approxBytes };
+}
+
+/** Rough in-memory size of an event (strings count twice: UTF-16). */
+function approxSize(e: SessionEvent): number {
+  let n = 300;
+  for (const v of Object.values(e)) {
+    if (typeof v === "string") n += v.length * 2;
+    else if (v && typeof v === "object") n += Math.min(JSON.stringify(v).length * 2, 1 << 20);
+  }
+  return n;
+}
+
+const fingerprintOf = (t: TranscriptFile, subs: SubagentFile[]) =>
+  [`${t.mtimeMs}:${t.size}`, ...subs.map((s) => `${s.agentId}=${s.fingerprint}`)].join("|");
+
+/**
+ * Fully parsed sessions, least recently used first. Bounded by a memory budget
+ * (AGENT_DASHBOARD_CACHE_MB); the session being viewed is always kept.
+ */
+const g = globalThis as typeof globalThis & {
+  __agentDashboardSessions?: Map<string, { key: string; session: ParsedSession; bytes: number }>;
+  __agentDashboardSummaries?: Map<string, { key: string; summary: SessionSummary }>;
+};
+const cache = (g.__agentDashboardSessions ??= new Map());
+const summaries = (g.__agentDashboardSummaries ??= new Map());
 
 async function load(t: TranscriptFile): Promise<ParsedSession> {
-  const key = `${t.mtimeMs}:${t.size}`;
+  const subs = await subagentFiles(t);
+  const key = fingerprintOf(t, subs);
   const hit = cache.get(t.file);
-  if (hit?.key === key) return hit.session;
-  const [text, subs] = await Promise.all([fs.readFile(/*turbopackIgnore: true*/ t.file, "utf8"), readSubagents(t)]);
-  const session = buildSession(t.sessionId, text, subs);
-  cache.set(t.file, { key, session });
+  if (hit?.key === key) {
+    cache.delete(t.file); // re-insert as most recently used
+    cache.set(t.file, hit);
+    return hit.session;
+  }
+  cache.delete(t.file);
+  const { session, approxBytes } = await parseSession(t, subs, limits().maxTextChars);
+  cache.set(t.file, { key, session, bytes: approxBytes });
+  let total = 0;
+  for (const v of cache.values()) total += v.bytes;
+  for (const [file, v] of cache) {
+    if (total <= limits().cacheBytes || file === t.file) break;
+    cache.delete(file);
+    total -= v.bytes;
+  }
   return session;
+}
+
+/**
+ * Summary of one session for the list: from memory, then the SQLite index, and
+ * only parsed (with tiny text limits, then dropped) when the file changed.
+ */
+async function summaryOf(t: TranscriptFile): Promise<SessionSummary> {
+  const subs = await subagentFiles(t);
+  const key = fingerprintOf(t, subs);
+  const mem = summaries.get(t.file);
+  if (mem?.key === key) return mem.summary;
+  const full = cache.get(t.file);
+  let summary: SessionSummary | undefined = full?.key === key ? full.session.summary : undefined;
+  if (!summary) {
+    const stored = summaryIndex.get(t.file, key);
+    if (stored) summary = JSON.parse(stored) as SessionSummary;
+  }
+  if (!summary) {
+    summary = (await parseSession(t, subs, SUMMARY_TEXT_CHARS)).session.summary;
+    delete summary.truncatedEvents; // only meaningful with the full text limit
+    summaryIndex.put(t.file, key, JSON.stringify(summary));
+  }
+  summaries.set(t.file, { key, summary });
+  return summary;
+}
+
+/** Runs `fn` over `items` with at most `n` in flight. */
+async function mapLimit<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i]);
+      }
+    }),
+  );
+  return out;
 }
 
 /** mtime:size per session, used by the live watcher to detect transcript changes. */
@@ -100,14 +215,13 @@ export type SessionListItem = SessionSummary &
 export async function listSessions(): Promise<SessionListItem[]> {
   const files = await listTranscriptFiles();
   const live = liveActivity();
-  const items: SessionListItem[] = await Promise.all(
-    files.map(async (t) => ({
-      ...(await load(t)).summary,
+  // At most two transcripts are parsed at a time, each streamed with tiny text limits.
+  const items: SessionListItem[] = await mapLimit(files, 2, async (t) => ({
+      ...(await summaryOf(t)),
       ...activity([t.mtimeMs, Date.parse(live.get(t.sessionId) ?? "")]),
       projectDir: t.projectDir,
       transcriptPath: t.file,
-    })),
-  );
+    }));
   // Sessions only known from hooks so far (transcript not found).
   const known = new Set(files.map((t) => t.sessionId));
   for (const [id, last] of live) {

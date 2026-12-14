@@ -15,7 +15,13 @@ export interface LiveDb {
   list(filter: { sessionId?: string; sinceSeq?: number; limit?: number }): { seq: number; event: SessionEvent }[];
   lastActivity(): Map<string, string>;
   clear(): void;
+  /** Cached session summaries, keyed by transcript file and its mtime:size fingerprint. */
+  indexGet(file: string, fingerprint: string): string | undefined;
+  indexPut(file: string, fingerprint: string, json: string): void;
 }
+
+/** Bump when the summary format changes, so cached summaries are rebuilt. */
+const INDEX_VERSION = 1;
 
 export function defaultDbFile(): string {
   const home = process.env.AGENT_DASHBOARD_HOME ?? path.join(os.homedir(), ".javamark-agent-dashboard");
@@ -37,7 +43,18 @@ export function openLiveDb(file = defaultDbFile()): LiveDb {
       UNIQUE (session_id, event_id)
     );
     CREATE INDEX IF NOT EXISTS live_events_session ON live_events (session_id, seq);
+    CREATE TABLE IF NOT EXISTS session_index (
+      file        TEXT PRIMARY KEY,
+      fingerprint TEXT NOT NULL,
+      version     INTEGER NOT NULL,
+      json        TEXT NOT NULL
+    );
   `);
+  const idxGet = db.prepare("SELECT json FROM session_index WHERE file = ? AND fingerprint = ? AND version = ?");
+  const idxPut = db.prepare(
+    "INSERT INTO session_index (file, fingerprint, version, json) VALUES (?, ?, ?, ?) " +
+      "ON CONFLICT (file) DO UPDATE SET fingerprint = excluded.fingerprint, version = excluded.version, json = excluded.json",
+  );
   // Re-inserting an event (e.g. a completed tool call) moves it to a new seq so
   // incremental readers (?since=) pick up the update.
   const del = db.prepare("DELETE FROM live_events WHERE session_id = ? AND event_id = ?");
@@ -74,6 +91,12 @@ export function openLiveDb(file = defaultDbFile()): LiveDb {
     },
     clear() {
       db.exec("DELETE FROM live_events");
+    },
+    indexGet(file, fingerprint) {
+      return (idxGet.get(file, fingerprint, INDEX_VERSION) as { json: string } | undefined)?.json;
+    },
+    indexPut(file, fingerprint, json) {
+      idxPut.run(file, fingerprint, INDEX_VERSION, json);
     },
   };
 }

@@ -22,7 +22,9 @@ npx github:mgoericke/javamark-agent-dashboard
 ```
 
 It opens <http://127.0.0.1:3737>. Your existing Claude Code sessions show up
-right away.
+right away: the dashboard reads **every session of every project** in
+`~/.claude/projects` (subagent transcripts included). Point it somewhere else with
+`--projects <dir>` or `CLAUDE_PROJECTS_DIR`.
 
 **2. Optional: Agent Live via the Claude Code plugin.** Without the plugin the
 dashboard still picks up transcript changes (every 1.5 s). With it, tool calls appear
@@ -36,6 +38,19 @@ the moment they start. In Claude Code:
 The plugin registers hooks that forward each event to the dashboard. It never edits
 your `settings.json`, never blocks the agent (1.5 s timeout, always exits 0) and
 does nothing when the dashboard isn't running.
+
+You only need the plugin for live events. Without it you still see all sessions;
+running ones just update with a short delay (transcript polling). Choose where the
+hooks fire with the install scope:
+
+| Scope | Command | Hooks fire in | Stored in |
+| --- | --- | --- | --- |
+| `user` (default) | `/plugin install javamark-agent-dashboard@javamark-agent-dashboard` | every project, only for you | your user settings |
+| `project` | `claude plugin install javamark-agent-dashboard@javamark-agent-dashboard --scope project` | this repository, for everyone who uses it | `.claude/settings.json` (committed) |
+| `local` | `claude plugin install javamark-agent-dashboard@javamark-agent-dashboard --scope local` | this repository, only for you | `.claude/settings.local.json` (not committed) |
+
+The scope only decides which sessions send live events. The dashboard itself
+always lists all sessions it finds in the transcript folder.
 
 ## The dashboard is built from named pieces
 
@@ -89,6 +104,26 @@ npx github:mgoericke/javamark-agent-dashboard --port 4000 --no-open
 | `AGENT_DASHBOARD_HOME` | `~/.javamark-agent-dashboard` | Where live hook events are stored (SQLite) |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Where Claude Code transcripts are read from |
 | `AGENT_DASHBOARD_URL` | `http://127.0.0.1:3737/api/events` | Hook target, if the dashboard runs on another port |
+| `--projects`, `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Transcript folder (same as above, as a flag) |
+
+### Limits
+
+Transcripts can grow to gigabytes (request blobs, huge tool outputs). The dashboard
+never reads a file whole: it streams transcripts line by line, keeps only a capped
+amount of text per event, and remembers session summaries in its SQLite file, so
+it runs with Node's default memory even with hundreds of sessions. A session that
+hit a limit shows a note under its title, and shortened texts end with
+"… (N more characters not loaded)".
+
+| Flag | Variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--max-line-mb` | `AGENT_DASHBOARD_MAX_LINE_MB` | `8` | Transcript lines above this size are skipped; their tool call is marked as not loaded |
+| `--max-text-kb` | `AGENT_DASHBOARD_MAX_TEXT_KB` | `32` | Text kept per tool output, message, thinking block or tool input |
+| `--cache-mb` | `AGENT_DASHBOARD_CACHE_MB` | `256` | Memory for fully loaded sessions (least recently viewed are dropped first) |
+| `--page-size` | `AGENT_DASHBOARD_PAGE_SIZE` | `100` | Sessions per page in the sidebar ("Show more" loads the next page) |
+
+`npm run stress` writes about 3 GB of synthetic transcripts (500 sessions, two
+500 MB files, one with a 600 MB line) to `.demo/stress` to try this out.
 
 Without the plugin you can register the hook yourself: add
 `node /path/to/javamark-agent-dashboard/scripts/hook.mjs` as a `command` hook for
@@ -100,7 +135,8 @@ Without the plugin you can register the hook yourself: add
 - Transcripts and hook payloads contain your prompts, tool inputs and outputs
   (file contents, command output). They never leave your machine: the server binds to
   127.0.0.1 and makes no outbound requests. Next.js telemetry is disabled by the CLI.
-- Hook events are stored in `~/.javamark-agent-dashboard/events.db`. Delete the folder
+- Hook events and the session summaries shown in the sidebar (title, counts, changed
+  file names) are stored in `~/.javamark-agent-dashboard/events.db`. Delete the folder
   to wipe them.
 
 ## How it works

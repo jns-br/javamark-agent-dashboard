@@ -29,6 +29,14 @@ function stringify(v: unknown): string {
   return s.length > MAX_OUTPUT ? `${s.slice(0, MAX_OUTPUT)}\n… (truncated)` : s;
 }
 
+/** Tool inputs can be huge too (the content of a Write); keep each string short. */
+function capInput(v: unknown, depth = 0): unknown {
+  if (typeof v === "string") return v.length > MAX_OUTPUT ? `${v.slice(0, MAX_OUTPUT)}\n… (truncated)` : v;
+  if (depth > 6 || v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.slice(0, 500).map((x) => capInput(x, depth + 1));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, capInput(x, depth + 1)]));
+}
+
 export function hookPayloadToEvent(
   p: HookPayload,
   receivedAt: string,
@@ -62,7 +70,7 @@ export function hookPayloadToEvent(
         kind: "tool_call",
         toolUseId,
         name: p.tool_name ?? "unknown",
-        input: p.tool_input,
+        input: capInput(p.tool_input),
         ...(done
           ? {
               output: stringify(p.tool_response ?? p.error ?? ""),

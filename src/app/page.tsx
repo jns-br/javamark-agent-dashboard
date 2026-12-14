@@ -1,4 +1,6 @@
+import Link from "next/link";
 import { Suspense } from "react";
+import { limits } from "@/lib/limits";
 import { getSession, listSessions } from "@/lib/claude/store";
 import { formatDate, projectName } from "@/lib/format";
 import { SessionList } from "@/components/SessionList";
@@ -20,13 +22,31 @@ async function selectedFrom(searchParams: SearchParams) {
 
 async function Sidebar({ searchParams }: { searchParams: SearchParams }) {
   const { sessions, selectedId } = await selectedFrom(searchParams);
+  const sp = await searchParams;
+  // Only a page of sessions is rendered; the selected one is always included.
+  const pageSize = limits().pageSize;
+  const shown = Math.max(pageSize, Number(sp.n) || 0);
+  const visible = sessions.slice(0, shown);
+  const selected = sessions.find((x) => x.id === selectedId);
+  if (selected && !visible.includes(selected)) visible.push(selected);
+  const rest = sessions.length - shown;
+  const more = new URLSearchParams({ ...(selectedId ? { s: selectedId } : {}), n: String(shown + pageSize) });
   return (
     <>
       <p className="px-4 pt-2 text-xs text-zinc-400">
         {sessions.length} Claude Code sessions · <kbd className="font-mono">J</kbd>/<kbd className="font-mono">K</kbd> to switch
       </p>
-      <SessionList sessions={sessions} selectedId={selectedId} />
-      <SessionHotkeys ids={sessions.map((x) => x.id)} selectedId={selectedId} />
+      <SessionList sessions={visible} selectedId={selectedId} />
+      {rest > 0 && (
+        <Link
+          href={`/?${more}`}
+          scroll={false}
+          className="mx-2 mb-3 block rounded-lg border border-zinc-800 px-3 py-2 text-center text-xs text-zinc-300 hover:bg-zinc-900"
+        >
+          Show {Math.min(rest, pageSize)} more ({rest} older)
+        </Link>
+      )}
+      <SessionHotkeys ids={visible.map((x) => x.id)} selectedId={selectedId} />
     </>
   );
 }
@@ -61,6 +81,18 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
           </span>
         </div>
         <h2 className="mt-2 text-2xl font-semibold tracking-tight text-zinc-50">{s.title}</h2>
+        {Boolean(s.truncatedEvents || s.omittedLines) && (
+          <p className="mt-2 text-xs text-amber-300/90" role="note">
+            Large transcript:{" "}
+            {[
+              s.truncatedEvents && `${s.truncatedEvents} ${s.truncatedEvents === 1 ? "event was" : "events were"} shortened`,
+              s.omittedLines && `${s.omittedLines} oversized ${s.omittedLines === 1 ? "line was" : "lines were"} skipped`,
+            ]
+              .filter(Boolean)
+              .join(" and ")}{" "}
+            to keep memory low. Limits can be raised, see “Limits” in the README.
+          </p>
+        )}
       </header>
       <section>
         <h3 className="mb-3 flex flex-wrap items-center gap-x-2 text-sm font-semibold text-zinc-200">

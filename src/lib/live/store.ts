@@ -7,7 +7,11 @@ import { openLiveDb, type LiveDb } from "./db";
 import { hookPayloadToEvent, type HookPayload } from "./hooks";
 
 const g = globalThis as typeof globalThis & { __agentReplayDb?: LiveDb; __agentReplaySeq?: number };
-const db = (): LiveDb => (g.__agentReplayDb ??= openLiveDb());
+// Kept on globalThis to survive dev hot reloads; reopened if it predates a newer LiveDb shape.
+const db = (): LiveDb => {
+  if (typeof g.__agentReplayDb?.indexGet !== "function") g.__agentReplayDb = openLiveDb();
+  return g.__agentReplayDb;
+};
 
 export function ingestHook(payload: HookPayload, now = new Date()): SessionEvent | undefined {
   g.__agentReplaySeq = (g.__agentReplaySeq ?? 0) + 1;
@@ -38,6 +42,12 @@ export function liveEvents(sessionId?: string, sinceSeq?: number) {
 }
 
 export const liveActivity = () => db().lastActivity();
+
+/** Summary cache for the session list (lives in the same SQLite file). */
+export const summaryIndex = {
+  get: (file: string, fingerprint: string) => db().indexGet(file, fingerprint),
+  put: (file: string, fingerprint: string, json: string) => db().indexPut(file, fingerprint, json),
+};
 
 export function clearLiveEvents() {
   db().clear();

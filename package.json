@@ -29,7 +29,8 @@
     "lint": "eslint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "demo": "node scripts/demo-sessions.mjs .demo/projects && CLAUDE_PROJECTS_DIR=.demo/projects AGENT_DASHBOARD_HOME=.demo/home AGENT_DASHBOARD_DIST_DIR=.demo/next next dev -H 127.0.0.1 -p 3738"
+    "demo": "node scripts/demo-sessions.mjs .demo/projects && CLAUDE_PROJECTS_DIR=.demo/projects AGENT_DASHBOARD_HOME=.demo/home AGENT_DASHBOARD_DIST_DIR=.demo/next next dev -H 127.0.0.1 -p 3738",
+    "stress": "node scripts/stress-sessions.mjs .demo/stress/projects && CLAUDE_PROJECTS_DIR=.demo/stress/projects AGENT_DASHBOARD_HOME=.demo/stress/home AGENT_DASHBOARD_DIST_DIR=.demo/next-stress next dev -H 127.0.0.1 -p 3739"
   },
   "dependencies": {
     "@tailwindcss/turbopack": "4.3.3",

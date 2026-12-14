@@ -26,6 +26,11 @@ Usage: javamark-agent-dashboard [options]
   --port <n>     Port to listen on (default 3737, or $PORT)
   --no-open      Do not open the browser
   --rebuild      Rebuild the app before starting
+  --projects <dir>     Transcript folder (default ~/.claude/projects)
+  --max-line-mb <n>    Skip transcript lines above n MB (default 8)
+  --max-text-kb <n>    Keep at most n KB of text per output/message (default 32)
+  --cache-mb <n>       Memory for parsed sessions (default 256)
+  --page-size <n>      Sessions per page in the sidebar (default 100)
   -h, --help     Show this help
 
 Data: ~/.javamark-agent-dashboard (override with AGENT_DASHBOARD_HOME)
@@ -42,6 +47,17 @@ mkdirSync(home, { recursive: true });
 
 const nextBin = require.resolve("next/dist/bin/next");
 const env = { ...process.env, AGENT_DASHBOARD_HOME: home, NEXT_TELEMETRY_DISABLED: "1" };
+// Flags that map onto env vars read by the server (see src/lib/limits.ts).
+for (const [flag, name] of [
+  ["--projects", "CLAUDE_PROJECTS_DIR"],
+  ["--max-line-mb", "AGENT_DASHBOARD_MAX_LINE_MB"],
+  ["--max-text-kb", "AGENT_DASHBOARD_MAX_TEXT_KB"],
+  ["--cache-mb", "AGENT_DASHBOARD_CACHE_MB"],
+  ["--page-size", "AGENT_DASHBOARD_PAGE_SIZE"],
+]) {
+  const i = args.indexOf(flag);
+  if (i >= 0 && args[i + 1]) env[name] = flag === "--projects" ? path.resolve(args[i + 1]) : args[i + 1];
+}
 
 function openBrowser(target) {
   if (args.includes("--no-open")) return;

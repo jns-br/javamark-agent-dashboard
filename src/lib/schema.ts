@@ -46,6 +46,8 @@ interface BaseEvent {
   agentId?: string;
   /** Where the event came from: the transcript file or a live hook (default: transcript). */
   origin?: "transcript" | "hook";
+  /** Some text of this event was shortened to stay within the memory limits. */
+  truncated?: boolean;
 }
 
 export interface SessionStartEvent extends BaseEvent {
@@ -82,6 +84,8 @@ export interface ToolCallEvent extends BaseEvent {
   /** Time between the tool request and its result. */
   durationMs?: number;
   completedAt?: string;
+  /** Size of a result line that was too large to load (see AGENT_DASHBOARD_MAX_LINE_MB). */
+  omittedBytes?: number;
 }
 
 export type FileOperation = "create" | "edit" | "write" | "delete";
@@ -164,6 +168,9 @@ export interface SessionSummary {
   assistantMessageCount: number;
   subagentCount: number;
   filesChanged: string[];
+  /** Events whose text was shortened, and transcript lines skipped as too large. */
+  truncatedEvents?: number;
+  omittedLines?: number;
 }
 
 export interface SessionActivity {

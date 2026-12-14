@@ -107,6 +107,8 @@ export interface ParsedTranscript {
   meta: TranscriptMeta;
   /** Lines that were not valid JSON. */
   invalidLines: number;
+  /** Lines skipped because they exceeded the line size limit. */
+  omittedLines?: number;
 }
 
 export interface ParseOptions {
@@ -114,6 +116,10 @@ export interface ParseOptions {
   sessionId?: string;
   /** Marks every event as coming from this subagent. */
   agentId?: string;
+  /** Longest text kept per field (default 32 KB). */
+  textLimit?: number;
+  /** Line size limit used by the reader, only for messages. */
+  maxLineBytes?: number;
 }
 
 function toUsage(u: RawUsage): TokenUsage {
@@ -186,23 +192,106 @@ function filePathOf(input: unknown): string | undefined {
   return typeof p === "string" ? p : undefined;
 }
 
-/** Parses one transcript file (main session or a single subagent). */
-export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTranscript {
-  const events: SessionEvent[] = [];
-  const meta: TranscriptMeta = {};
-  const pendingTools = new Map<string, ToolCallEvent>();
-  const usageByMessage = new Map<string, TokenUsageEvent>();
-  let invalidLines = 0;
+/** Lines that never carry anything we show; skipped before JSON parsing. */
+const SKIPPED_LINE = /^\{"type":"(api-request-blob|api-request|file-history-snapshot|queue-operation)"/;
 
-  for (const rawLine of text.split("\n")) {
-    if (!rawLine.trim()) continue;
+const DEFAULT_TEXT_LIMIT = 32 * 1024;
+
+/** Caps every string inside a tool input (e.g. the content of a Write). */
+function capValue(v: unknown, max: number, hit: { cut: boolean }, depth = 0): unknown {
+  if (typeof v === "string") {
+    if (v.length <= max) return v;
+    hit.cut = true;
+    return `${v.slice(0, max)}\n… (${(v.length - max).toLocaleString("en-US")} more characters not loaded)`;
+  }
+  if (depth > 6 || v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.slice(0, 500).map((x) => capValue(x, max, hit, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v)) out[k] = capValue(x, max, hit, depth + 1);
+  return out;
+}
+
+/**
+ * Incremental transcript parser: feed it one line at a time (see readLines), so
+ * no transcript is ever held in memory as a whole. Texts are capped at
+ * `textLimit` characters; events that lost text are flagged `truncated`.
+ */
+export class TranscriptParser {
+  readonly events: SessionEvent[] = [];
+  readonly meta: TranscriptMeta = {};
+  invalidLines = 0;
+  /** Lines that were too large to parse. */
+  omittedLines = 0;
+  /** Rough size of the kept data in bytes, for the cache budget. */
+  approxBytes = 0;
+  private pendingTools = new Map<string, ToolCallEvent>();
+  private usageByMessage = new Map<string, TokenUsageEvent>();
+  private readonly textLimit: number;
+
+  constructor(private readonly opts: ParseOptions = {}) {
+    this.textLimit = opts.textLimit ?? DEFAULT_TEXT_LIMIT;
+  }
+
+  private cap<E extends SessionEvent>(e: E, s: string): string {
+    this.approxBytes += Math.min(s.length, this.textLimit) * 2;
+    if (s.length <= this.textLimit) return s;
+    e.truncated = true;
+    return `${s.slice(0, this.textLimit)}\n… (${(s.length - this.textLimit).toLocaleString("en-US")} more characters not loaded)`;
+  }
+
+  private push(e: SessionEvent) {
+    this.approxBytes += 300;
+    this.events.push(e);
+  }
+
+  /** A line above the size limit: only its head and tail are known. */
+  addOversized(head: string, tail: string, bytes: number) {
+    this.omittedLines++;
+    const type = /"type":"([^"]+)"/.exec(head.slice(0, 2000))?.[1];
+    if (type !== "user" && type !== "assistant") return;
+    const timestamp = [...tail.matchAll(/"timestamp":"([^"]+)"/g)].pop()?.[1] ??
+      /"timestamp":"([^"]+)"/.exec(head)?.[1];
+    const note = `(not loaded: this transcript line is ${(bytes / 1024 / 1024).toFixed(1)} MB, above the ${((this.opts.maxLineBytes ?? 0) / 1024 / 1024 || 8).toFixed(0)} MB line limit)`;
+    if (type === "user") {
+      for (const m of head.matchAll(/"tool_use_id":"([^"]+)"/g)) {
+        const call = this.pendingTools.get(m[1]);
+        if (!call) continue;
+        this.pendingTools.delete(m[1]);
+        call.output = note;
+        call.omittedBytes = bytes;
+        call.truncated = true;
+        call.isError = /"is_error":true/.test(head);
+        if (timestamp) {
+          call.completedAt = timestamp;
+          const d = Date.parse(timestamp) - Date.parse(call.timestamp);
+          if (Number.isFinite(d) && d >= 0) call.durationMs = d;
+        }
+      }
+      return;
+    }
+    // assistant: a tool call with a gigantic input (e.g. a Write of a huge file)
+    const tool = /"type":"tool_use","id":"([^"]+)","name":"([^"]+)"/.exec(head);
+    const sessionId = /"sessionId":"([^"]+)"/.exec(head)?.[1] ?? this.opts.sessionId ?? "unknown";
+    if (!tool || !timestamp) return;
+    const call: ToolCallEvent = {
+      id: tool[1], sessionId, timestamp, source: SOURCE, agentId: this.opts.agentId,
+      kind: "tool_call", toolUseId: tool[1], name: tool[2], input: { note }, truncated: true, omittedBytes: bytes,
+    };
+    this.pendingTools.set(tool[1], call);
+    this.push(call);
+  }
+
+  addLine(rawLine: string) {
+    if (!rawLine.trim() || SKIPPED_LINE.test(rawLine)) return;
     let line: RawLine;
     try {
       line = JSON.parse(rawLine);
     } catch {
-      invalidLines++;
-      continue;
+      this.invalidLines++;
+      return;
     }
+    const { meta, opts, pendingTools, usageByMessage } = this;
+    const events = this.events;
 
     if (line.sessionId && !meta.sessionId) meta.sessionId = line.sessionId;
     if (line.type === "ai-title" && line.aiTitle) meta.aiTitle = line.aiTitle;
@@ -210,8 +299,8 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
     if (line.type === "cost-state" && typeof line.totalCostUSD === "number") {
       meta.costUsd = line.totalCostUSD;
     }
-    if (line.type !== "user" && line.type !== "assistant" && line.type !== "system") continue;
-    if (!line.timestamp) continue;
+    if (line.type !== "user" && line.type !== "assistant" && line.type !== "system") return;
+    if (!line.timestamp) return;
 
     if (!meta.cwd && line.cwd) meta.cwd = line.cwd;
     if (!meta.gitBranch && line.gitBranch) meta.gitBranch = line.gitBranch;
@@ -224,26 +313,27 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
 
     if (line.type === "system") {
       if (line.subtype && KEPT_SYSTEM_SUBTYPES.has(line.subtype)) {
-        events.push({
+        const ev: SessionEvent = {
           ...base,
           id: lineId,
           kind: "system",
           subtype: line.subtype,
-          text: typeof line.content === "string" ? line.content : undefined,
           durationMs: line.durationMs,
-        });
+        };
+        if (typeof line.content === "string") ev.text = this.cap(ev, line.content);
+        this.push(ev);
       }
-      continue;
+      return;
     }
 
     const content = line.message?.content;
 
     if (line.type === "user") {
-      if (line.isMeta) continue;
+      if (line.isMeta) return;
       if (typeof content === "string") {
         const ev = userTextEvent(base, lineId, content);
-        if (ev) events.push(ev);
-        continue;
+        if (ev) this.pushText(ev);
+        return;
       }
       const texts: string[] = [];
       for (const block of content ?? []) {
@@ -252,7 +342,7 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
         const call = pendingTools.get(block.tool_use_id);
         if (!call) continue; // result without a known request (e.g. after compaction)
         pendingTools.delete(block.tool_use_id);
-        call.output = toolResultText(block.content);
+        call.output = this.cap(call, toolResultText(block.content));
         call.isError = block.is_error === true;
         call.completedAt = line.timestamp;
         const d = Date.parse(line.timestamp) - Date.parse(call.timestamp);
@@ -273,8 +363,9 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
             operation: r?.type === "create" ? "create" : op,
             linesAdded: lines?.added,
             linesRemoved: lines?.removed,
-            diff: buildDiff(line.toolUseResult, call.input),
           };
+          const diff = buildDiff(line.toolUseResult, call.input);
+          if (diff !== undefined) change.diff = this.cap(change, diff);
           if (change.operation === "create") {
             const content = (r as { content?: unknown } | undefined)?.content ??
               (call.input as { content?: unknown } | null)?.content;
@@ -283,12 +374,12 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
               change.linesRemoved = 0;
             }
           }
-          events.push(change);
+          this.push(change);
         }
       }
       const ev = texts.length ? userTextEvent(base, lineId, texts.join("\n")) : undefined;
-      if (ev) events.push(ev);
-      continue;
+      if (ev) this.pushText(ev);
+      return;
     }
 
     // assistant
@@ -297,8 +388,10 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
       const errText = Array.isArray(content)
         ? content.map((b) => b.text ?? "").join("\n")
         : String(content ?? "");
-      events.push({ ...base, id: lineId, kind: "system", subtype: "api_error", text: errText });
-      continue;
+      const ev: SessionEvent = { ...base, id: lineId, kind: "system", subtype: "api_error" };
+      ev.text = this.cap(ev, errText);
+      this.push(ev);
+      return;
     }
     if (msg?.usage && msg.id && msg.model !== "<synthetic>") {
       const existing = usageByMessage.get(msg.id);
@@ -314,27 +407,33 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
           usage: toUsage(msg.usage),
         };
         usageByMessage.set(msg.id, ev);
-        events.push(ev);
+        this.push(ev);
       }
     }
-    if (!Array.isArray(content)) continue;
+    if (!Array.isArray(content)) return;
     content.forEach((block, i) => {
       const id = `${lineId}:${i}`;
       if (block.type === "text" && block.text) {
-        events.push({ ...base, id, kind: "assistant_message", text: block.text, model: msg?.model });
+        const ev: SessionEvent = { ...base, id, kind: "assistant_message", text: "", model: msg?.model };
+        ev.text = this.cap(ev, block.text);
+        this.push(ev);
       } else if (block.type === "thinking" && block.thinking) {
-        events.push({ ...base, id, kind: "thinking", text: block.thinking });
+        const ev: SessionEvent = { ...base, id, kind: "thinking", text: "" };
+        ev.text = this.cap(ev, block.thinking);
+        this.push(ev);
       } else if (block.type === "tool_use" && block.id && block.name) {
+        const hit = { cut: false };
         const call: ToolCallEvent = {
           ...base,
           id: block.id,
           kind: "tool_call",
           toolUseId: block.id,
           name: block.name,
-          input: block.input,
+          input: capValue(block.input, this.textLimit, hit),
         };
+        if (hit.cut) call.truncated = true;
         pendingTools.set(block.id, call);
-        events.push(call);
+        this.push(call);
         if (SUBAGENT_TOOLS.has(block.name)) {
           const input = (block.input ?? {}) as Record<string, unknown>;
           const sub: SubagentEvent = {
@@ -344,15 +443,29 @@ export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTr
             toolUseId: block.id,
             subagentType: typeof input.subagent_type === "string" ? input.subagent_type : undefined,
             description: typeof input.description === "string" ? input.description : undefined,
-            prompt: typeof input.prompt === "string" ? input.prompt : undefined,
           };
-          events.push(sub);
+          if (typeof input.prompt === "string") sub.prompt = this.cap(sub, input.prompt);
+          this.push(sub);
         }
       }
     });
   }
 
-  return { events, meta, invalidLines };
+  private pushText(ev: SessionEvent) {
+    if ("text" in ev && typeof ev.text === "string") ev.text = this.cap(ev, ev.text);
+    this.push(ev);
+  }
+
+  result(): ParsedTranscript {
+    return { events: this.events, meta: this.meta, invalidLines: this.invalidLines, omittedLines: this.omittedLines };
+  }
+}
+
+/** Parses one transcript file (main session or a single subagent) from a string. */
+export function parseTranscript(text: string, opts: ParseOptions = {}): ParsedTranscript {
+  const p = new TranscriptParser(opts);
+  for (const line of text.split("\n")) p.addLine(line);
+  return p.result();
 }
 
 /** Stable chronological sort (file order breaks ties). */
@@ -410,7 +523,9 @@ export function summarize(id: string, events: SessionEvent[], meta: TranscriptMe
   let activeDurationMs: number | undefined;
   let firstPrompt: string | undefined;
 
+  let truncatedEvents = 0;
   for (const e of events) {
+    if (e.truncated) truncatedEvents++;
     switch (e.kind) {
       case "token_usage": {
         tokens = addUsage(tokens, e.usage);
@@ -450,8 +565,8 @@ export function summarize(id: string, events: SessionEvent[], meta: TranscriptMe
   }
 
   const times = events.map((e) => Date.parse(e.timestamp)).filter(Number.isFinite);
-  const start = times.length ? Math.min(...times) : undefined;
-  const end = times.length ? Math.max(...times) : undefined;
+  const start = times.length ? times.reduce((a, b) => (b < a ? b : a)) : undefined;
+  const end = times.length ? times.reduce((a, b) => (b > a ? b : a)) : undefined;
   const title =
     meta.customTitle ??
     meta.aiTitle ??
@@ -479,6 +594,7 @@ export function summarize(id: string, events: SessionEvent[], meta: TranscriptMe
     assistantMessageCount,
     subagentCount,
     filesChanged: [...files].sort(),
+    ...(truncatedEvents ? { truncatedEvents } : {}),
   };
 }
 
@@ -491,10 +607,20 @@ export function buildSession(
   mainText: string,
   subagents: { agentId: string; text: string }[] = [],
 ): ParsedSession {
-  const main = parseTranscript(mainText, { sessionId: id });
+  return assembleSession(
+    id,
+    parseTranscript(mainText, { sessionId: id }),
+    subagents.map((sub) => parseTranscript(sub.text, { sessionId: id, agentId: sub.agentId })),
+  );
+}
+
+/** Combines a parsed main transcript and its subagent transcripts into one session. */
+export function assembleSession(id: string, main: ParsedTranscript, subs: ParsedTranscript[] = []): ParsedSession {
   const all = [...main.events];
-  for (const sub of subagents) {
-    all.push(...parseTranscript(sub.text, { sessionId: id, agentId: sub.agentId }).events);
+  let omittedLines = main.omittedLines ?? 0;
+  for (const sub of subs) {
+    for (const e of sub.events) all.push(e);
+    omittedLines += sub.omittedLines ?? 0;
   }
   const events = sortEvents(all);
   if (events.length) {
@@ -509,5 +635,7 @@ export function buildSession(
       agentVersion: main.meta.agentVersion,
     });
   }
-  return { summary: summarize(id, events, main.meta), events };
+  const summary = summarize(id, events, main.meta);
+  if (omittedLines) summary.omittedLines = omittedLines;
+  return { summary, events };
 }
