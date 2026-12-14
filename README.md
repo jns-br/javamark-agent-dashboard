@@ -24,7 +24,7 @@ npx github:mgoericke/javamark-agent-dashboard
 It opens <http://127.0.0.1:3737>. Your existing Claude Code sessions show up
 right away.
 
-**2. Optional: live events via the Claude Code plugin.** Without the plugin the
+**2. Optional: Agent Live via the Claude Code plugin.** Without the plugin the
 dashboard still picks up transcript changes (every 1.5 s). With it, tool calls appear
 the moment they start. In Claude Code:
 
@@ -37,21 +37,28 @@ The plugin registers hooks that forward each event to the dashboard. It never ed
 your `settings.json`, never blocks the agent (1.5 s timeout, always exits 0) and
 does nothing when the dashboard isn't running.
 
-## What you get
+## The dashboard is built from named pieces
 
-- **Sessions sidebar:** title, project, date, tokens, tool calls, duration, failed
-  calls, and a LIVE badge for running sessions. `J` / `K` switch sessions.
-- **Flow graph with replay:** prompts, agent turns, tools grouped per turn (with call
-  counts and failures), subagents as their own branches, and the files they touched.
-  Play, pause, scrub, 1–8× speed; the camera follows the activity. Long sessions
-  collapse older turns. Fullscreen with `F`, legend and shortcuts with `?`.
-- **Node details:** click (or focus and press Enter) any node to see what was
-  processed there: the prompt, replies and thinking, every tool call with input and
-  output, colored diffs of file edits, a subagent's task and result.
-- **Stats:** one-sentence summary, failed calls, fresh vs. cached tokens, tool usage,
-  changed files grouped by directory.
-- **Timeline:** every event in order, grouped by turn, filterable (prompts, replies,
-  tool calls, file changes, failures), with a jump back into the graph.
+- **Agent Flow:** an animated graph of the session: prompts, agent turns, tools grouped
+  per turn (with call counts and failures), subagents as their own branches, and the
+  files they touched.
+- **Agent Replay:** play the session back at 1–8×, pause, scrub or step turn by turn
+  while the camera follows the activity.
+- **Agent Inspector:** click (or focus and press Enter) any node to see what was
+  processed there: prompt, replies and thinking, every tool call with input and
+  output, colored diffs, a subagent's task and result.
+- **Agent Ledger:** a one-sentence summary plus tiles for prompts, tool calls, failed
+  calls, fresh vs. cached tokens and duration, tool usage and changed files.
+- **Agent Timeline:** every event in order, grouped by turn, filterable (prompts,
+  replies, tool calls, file changes, failures), with a jump back into the graph.
+- **Agent Live:** the Claude Code plugin streams hook events, so running sessions
+  update while the agent works (transcript polling works without it, just slower).
+- **Agent Pulse** *(preview, early version)*: particles along the edges and pulsing
+  active nodes while a replay runs or in fullscreen; toggle with `W`. A second-screen
+  mode is coming next.
+
+The sessions sidebar lists every session with project, date, tokens, tool calls,
+duration, failed calls and a LIVE badge; `J` / `K` switch sessions.
 
 ## Keyboard
 
@@ -62,7 +69,7 @@ does nothing when the dashboard isn't running.
 | `Shift` + `←` `→` | Previous / next turn |
 | `1`–`4` | Speed 1× / 2× / 4× / 8× |
 | `C` | Camera follows the activity |
-| `W` | Effects (particles) on / off |
+| `W` | Agent Pulse on / off |
 | `F` | Fullscreen |
 | `Esc` | Close details, leave fullscreen |
 | `J` `K` | Next / previous session |

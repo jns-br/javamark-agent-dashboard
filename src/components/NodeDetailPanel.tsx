@@ -158,10 +158,12 @@ export function NodeDetailPanel({
     <aside
       role="complementary"
       aria-labelledby="node-detail-title"
+      aria-label="Agent Inspector"
       className="absolute inset-y-0 right-0 z-20 flex w-[min(440px,90%)] flex-col border-l border-zinc-800 bg-zinc-950/95 shadow-2xl backdrop-blur">
       <header className="flex items-start gap-2 border-b border-zinc-800 px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+            <span className="text-zinc-500">Agent Inspector · </span>
             {data ? KIND_TITLE[data.node.kind] : "…"}
             {data && data.node.hits.length > 1 && ` · ${data.node.hits.length}×`}
             {data && data.node.errors > 0 && <span className="text-red-300"> · {data.node.errors} failed</span>}

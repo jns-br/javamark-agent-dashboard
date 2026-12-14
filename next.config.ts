@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // `npm run demo` builds into its own folder so it can run next to `npm run dev`.
+  ...(process.env.AGENT_DASHBOARD_DIST_DIR ? { distDir: process.env.AGENT_DASHBOARD_DIST_DIR } : {}),
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

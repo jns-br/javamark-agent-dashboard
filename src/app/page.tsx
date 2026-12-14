@@ -64,7 +64,7 @@ async function Detail({ searchParams }: { searchParams: SearchParams }) {
       </header>
       <section>
         <h3 className="mb-3 flex flex-wrap items-center gap-x-2 text-sm font-semibold text-zinc-200">
-          Flow
+          Agent Flow <span className="font-normal text-zinc-500">&amp; Replay</span>
           <span className="text-xs font-normal text-zinc-400">
             <span className="text-sky-300">❯ Prompt</span> → <span className="text-violet-300">✦ Agent</span> →{" "}
             <span className="text-amber-300">⚙ Tools</span> / <span className="text-pink-300">⑂ Subagents</span> →{" "}

@@ -79,7 +79,10 @@ export function SessionOverview({ s }: { s: SessionSummary }) {
   const maxTok = Math.max(s.tokens.input, s.tokens.output, s.tokens.cacheCreation, s.tokens.cacheRead);
 
   return (
-    <div className="space-y-4">
+    <section className="space-y-4" aria-labelledby="ledger-title">
+      <h3 id="ledger-title" className="text-sm font-semibold text-zinc-200">
+        Agent Ledger
+      </h3>
       <p className="text-base text-zinc-300">
         <span className="font-semibold text-zinc-50">{plural(s.toolCallCount, "tool call")}</span>
         {errors > 0 ? (
@@ -204,6 +207,6 @@ export function SessionOverview({ s }: { s: SessionSummary }) {
           </div>
         </Panel>
       )}
-    </div>
+    </section>
   );
 }

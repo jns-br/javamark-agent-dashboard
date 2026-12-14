@@ -36,7 +36,7 @@ export function TimelineFilter({ counts, children }: { counts: Record<TimelineFi
   return (
     <div id="timeline" className="scroll-mt-4">
       <div id="timeline-errors" className="sticky top-0 z-10 -mx-2 mb-3 flex flex-wrap items-center gap-1.5 bg-zinc-950/90 px-2 py-2 backdrop-blur">
-        <h3 className="mr-2 text-sm font-semibold text-zinc-200">Timeline</h3>
+        <h3 className="mr-2 text-sm font-semibold text-zinc-200">Agent Timeline</h3>
         {CHIPS.filter((c) => c.key === "all" || counts[c.key] > 0).map((c) => (
           <button
             key={c.key}

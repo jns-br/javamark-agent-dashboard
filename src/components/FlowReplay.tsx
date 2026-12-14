@@ -142,7 +142,7 @@ const GLOW_COLOR: Record<FlowNodeKind, string> = {
   turn: "rgba(167,139,250,0.9)",
 };
 
-/** Effects (particles, pulsing): remembered per browser, off for prefers-reduced-motion. */
+/** Agent Pulse (preview: particles, pulsing): remembered per browser, off for prefers-reduced-motion. */
 function useWowMode(): [boolean, (v: boolean) => void, boolean] {
   const [state, setState] = useState<{ wow: boolean; reduced: boolean }>({ wow: false, reduced: false });
   useEffect(() => {
@@ -294,11 +294,21 @@ const SHORTCUTS: [string, string][] = [
   ["⇧ ← →", "Previous / next turn"],
   ["1 – 4", "Speed 1× / 2× / 4× / 8×"],
   ["C", "Camera follows activity"],
-  ["W", "Effects on / off"],
+  ["W", "Agent Pulse effects on / off"],
   ["F", "Fullscreen"],
   ["Enter", "Open the focused node"],
   ["Esc", "Close details, leave fullscreen"],
   ["J  K", "Next / previous session"],
+];
+
+const PIECES: [string, string][] = [
+  ["Agent Flow", "this graph"],
+  ["Agent Replay", "play the session back, 1–8×"],
+  ["Agent Inspector", "details of a clicked node"],
+  ["Agent Ledger", "tokens, calls, failures, tools"],
+  ["Agent Timeline", "every event, with diffs"],
+  ["Agent Live", "hooks + plugin for live updates"],
+  ["Agent Pulse", "particle effects (preview)"],
 ];
 
 function HelpPopover({ onClose }: { onClose: () => void }) {
@@ -306,7 +316,7 @@ function HelpPopover({ onClose }: { onClose: () => void }) {
     <div
       role="dialog"
       aria-label="Legend and keyboard shortcuts"
-      className="absolute bottom-12 right-3 z-30 w-80 rounded-xl border border-zinc-700 bg-zinc-950/95 p-4 text-xs text-zinc-300 shadow-2xl backdrop-blur"
+      className="absolute bottom-3 right-3 top-3 z-30 w-80 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-950/95 p-4 text-xs text-zinc-300 shadow-2xl backdrop-blur"
     >
       <div className="mb-2 flex items-center justify-between">
         <span className="text-sm font-semibold text-zinc-100">How to read the graph</span>
@@ -338,6 +348,15 @@ function HelpPopover({ onClose }: { onClose: () => void }) {
         <span className="font-mono text-zinc-200">×9</span> = called 9 times,{" "}
         <span className="text-red-300">1 failed</span> = failed calls.
       </p>
+      <div className="mt-3 mb-1 font-semibold text-zinc-100">The pieces</div>
+      <dl className="grid grid-cols-[6.5rem_1fr] gap-x-2 gap-y-1">
+        {PIECES.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-zinc-100">{k}</dt>
+            <dd className="text-zinc-400">{v}</dd>
+          </div>
+        ))}
+      </dl>
       <div className="mt-3 mb-1 font-semibold text-zinc-100">Keyboard</div>
       <dl className="grid grid-cols-[4.5rem_1fr] gap-x-2 gap-y-1">
         {SHORTCUTS.map(([k, v]) => (
@@ -732,7 +751,7 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
         <button
           onClick={() => (playing ? stopPlay() : startPlay())}
           className="min-h-7 rounded-md bg-violet-500/20 px-3 text-xs font-semibold text-violet-100 hover:bg-violet-500/30"
-          title="Play / pause (Space)"
+          title="Agent Replay: play / pause (Space)"
         >
           {playing ? "❚❚ Pause" : step >= last ? "▶ Replay" : "▶ Resume"}
         </button>
@@ -789,9 +808,9 @@ export function FlowReplay({ graph: rawGraph, sessionId }: { graph: FlowGraph; s
           disabled={reducedMotion}
           aria-pressed={wowSetting}
           className={`${ctl(wowSetting)} disabled:opacity-40`}
-          title={reducedMotion ? "Off: your system prefers reduced motion" : "Particles and pulse while playing and in fullscreen (W)"}
+          title={reducedMotion ? "Off: your system prefers reduced motion" : "Agent Pulse (preview): particles and pulse while playing and in fullscreen (W)"}
         >
-          ✦ Effects
+          ✦ Pulse
         </button>
         <button
           onClick={() => void toggleFullscreen()}
