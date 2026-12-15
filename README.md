@@ -251,13 +251,9 @@ Without the plugin you can register the hook yourself: add
 
 ## How it works
 
-```
-Claude Code ──writes──▶ ~/.claude/projects/*/*.jsonl ──parse──┐
-     │                                                         ▼
-     └─hooks (plugin)─▶ POST /api/events ─▶ SQLite ─▶ merge ─▶ Next.js page ◀─SSE─ /api/stream
-                                                               ▲
-OpenCode ──writes──▶ ~/.local/share/opencode/opencode.db ─read─┘
-```
+![How it works: Claude Code transcripts and hooks plus the OpenCode database flow through the dashboard server into the browser views](docs/how-it-works.svg)
+
+<sub>Source: [`docs/how-it-works.mmd`](docs/how-it-works.mmd) (Mermaid). Regenerate with `npx -y @mermaid-js/mermaid-cli -i docs/how-it-works.mmd -o docs/how-it-works.svg -b white`.</sub>
 
 - [`src/lib/claude/parser.ts`](src/lib/claude/parser.ts) turns Claude Code transcripts
   into a small event schema ([`src/lib/schema.ts`](src/lib/schema.ts)): prompts,
