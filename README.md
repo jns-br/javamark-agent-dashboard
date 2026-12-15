@@ -1,16 +1,15 @@
 # javamark agent dashboard
 
 **Ever wondered what your coding agent is actually doing?** This is a local dashboard
-for [Claude Code](https://code.claude.com) and [OpenCode](https://opencode.ai) sessions: pick a session, see its tokens,
+for [Claude Code](https://code.claude.com), [Codex](https://developers.openai.com/codex/) and [OpenCode](https://opencode.ai) sessions: pick a session, see its tokens,
 tool calls, failures and changed files, and replay the whole run as an animated flow
 graph (Prompt → Agent → Tools / Subagents → Files). Live sessions update while the
 agent works.
 
 ![Dashboard mid-replay](docs/screenshots/01-hero.png)
 
-Everything stays on your machine: the dashboard reads the transcripts Claude Code
-already writes to `~/.claude/projects` and OpenCode's session database in
-`~/.local/share/opencode`, and listens on `127.0.0.1` only.
+The dashboard listens on `127.0.0.1` only. It reads local Claude Code and Codex
+transcripts and OpenCode's session database. Session data stays on your machine.
 
 ## Quickstart
 
@@ -19,20 +18,29 @@ You need Node.js 22.13 or newer.
 **1. Start the dashboard** (first run builds the app, takes about 30 s):
 
 ```bash
-npx github:mgoericke/javamark-agent-dashboard
+npx github:jns-br/javamark-agent-dashboard
 ```
+
+From a local checkout, run `npm ci` and `npm start` instead.
 
 It opens <http://127.0.0.1:3737>. Your existing Claude Code sessions show up
 right away: the dashboard reads **every session of every project** in
 `~/.claude/projects` (subagent transcripts included). Point it somewhere else with
 `--projects <dir>` or `CLAUDE_PROJECTS_DIR`.
 
+**Codex** sessions appear automatically from `~/.codex/sessions` (or
+`$CODEX_HOME/sessions`). The dashboard reads `rollout-*.jsonl` files in the sessions
+folder and its dated subfolders every 1.5 s. No plugin or API key is needed.
+Use `--codex-dir <dir>` or `CODEX_SESSIONS_DIR` to point directly at a sessions
+folder, or `--no-codex` to disable discovery. Only locally saved rollouts are
+available. Ephemeral runs and cloud sessions without a local rollout won't appear.
+
 OpenCode sessions show up next to them, read-only from OpenCode's SQLite database
 (`~/.local/share/opencode/opencode*.db`, OpenCode 1.x and 2.x). Subagent sessions
 appear as branches of the session that started them. Nothing to install: changes
 are picked up every 1.5 s while OpenCode works. Point it somewhere else with
 `--opencode-dir <dir>` or `OPENCODE_DATA_DIR`, or turn it off with `--no-opencode`.
-When both agents show up, each session in the sidebar is labeled with its agent.
+When multiple agents show up, each session in the sidebar is labeled with its agent.
 
 **2. Optional: Agent Live via the Claude Code plugin.** Without the plugin the
 dashboard still picks up transcript changes (every 1.5 s). With it, tool calls appear
@@ -70,7 +78,7 @@ folder. To look at one project, use the **project filter**:
   such as `--project todo-api` matches every project folder with that name.
 
 ```bash
-cd ~/work/todo-api && npx github:mgoericke/javamark-agent-dashboard --project .
+cd ~/work/todo-api && npx github:jns-br/javamark-agent-dashboard --project .
 ```
 
 ## Updating
@@ -78,7 +86,7 @@ cd ~/work/todo-api && npx github:mgoericke/javamark-agent-dashboard --project .
 Run the same command again:
 
 ```bash
-npx github:mgoericke/javamark-agent-dashboard
+npx github:jns-br/javamark-agent-dashboard
 ```
 
 npx fetches the latest commit each time. The CLI notices that the sources changed
@@ -89,14 +97,14 @@ terminal). The version, commit and build are printed at startup and shown under 
 title in the sidebar.
 
 If npx ever keeps an old copy, clear its cache and run again:
-`rm -rf ~/.npm/_npx && npx github:mgoericke/javamark-agent-dashboard`.
+`rm -rf ~/.npm/_npx && npx github:jns-br/javamark-agent-dashboard`.
 `--rebuild` forces a fresh build of the current copy.
 
-### Pin a version
+### Pin an upstream version
 
-Every version bump on `main` gets a tag and a
+The upstream project publishes a tag and a
 [GitHub release](https://github.com/mgoericke/javamark-agent-dashboard/releases)
-with notes. To run a fixed version instead of the latest commit, add the tag:
+with notes. Upstream releases may lack this fork’s Codex support. To run one, add the tag:
 
 ```bash
 npx github:mgoericke/javamark-agent-dashboard#v0.5.0
@@ -119,7 +127,7 @@ npx github:mgoericke/javamark-agent-dashboard#v0.5.0
 - **Agent Timeline:** every event in order, grouped by turn, filterable (prompts,
   replies, tool calls, file changes, failures, possible loops, idle, test runs), with a jump
   back into the graph. Pauses of 2 minutes or more show up as idle rows.
-- **Agent Health:** spots where a session got stuck, for Claude Code and OpenCode:
+- **Agent Health:** spots where a session got stuck, for Claude Code, Codex and OpenCode:
   - *Possible loops:* the same tool with the same input (key order ignored) three
     times, or twice in a row, with no file change in between. A file change resets
     the count, so "edit, run tests, edit, run tests" is not a loop. Subagents are
@@ -128,7 +136,7 @@ npx github:mgoericke/javamark-agent-dashboard#v0.5.0
     event is your prompt) or "no activity from the agent", plus tool calls that ran
     that long (time spent in a tool is not counted as idle).
   - *How it ended:* Completed (the agent replied last), Interrupted (Esc in Claude
-    Code, aborted in OpenCode), Ended with an error (API error or a failed last
+    Code, aborted in Codex or OpenCode), Ended with an error (API error or a failed last
     tool call), Cut off (the log stops mid-work), Unanswered, or Running for live
     sessions. Shown next to the session title, in the Agent Ledger and at the end of
     the timeline.
@@ -156,7 +164,7 @@ npx github:mgoericke/javamark-agent-dashboard#v0.5.0
   ![Agent Health with test runs: red and green runs, a test edited after a failure and "tests pass" claims that the runs don't back up](docs/screenshots/08-agent-health.png)
 - **Agent Live:** the Claude Code plugin streams hook events, so running sessions
   update while the agent works (transcript polling works without it, just slower).
-  OpenCode sessions update from its database every 1.5 s.
+  Codex rollouts and the OpenCode database are checked every 1.5 s.
 - **Agent Pulse** *(preview, early version)*: particles along the edges and pulsing
   active nodes while a replay runs or in fullscreen; toggle with `W`. A second-screen
   mode is coming next.
@@ -189,7 +197,7 @@ duration, failed calls and a LIVE badge; `J` / `K` switch sessions.
 ## Options
 
 ```bash
-npx github:mgoericke/javamark-agent-dashboard --port 4000 --no-open
+npx github:jns-br/javamark-agent-dashboard --port 4000 --no-open
 ```
 
 | Option / variable | Default | Meaning |
@@ -201,6 +209,8 @@ npx github:mgoericke/javamark-agent-dashboard --port 4000 --no-open
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Where Claude Code transcripts are read from |
 | `AGENT_DASHBOARD_URL` | `http://127.0.0.1:3737/api/events` | Hook target, if the dashboard runs on another port |
 | `--projects`, `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Transcript folder (same as above, as a flag) |
+| `--codex-dir`, `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions` or `~/.codex/sessions` | Where Codex rollout files are read from |
+| `--no-codex`, `AGENT_DASHBOARD_CODEX=0` | | Don't read Codex sessions |
 | `--opencode-dir`, `OPENCODE_DATA_DIR` | `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`) | Where OpenCode's `opencode*.db` is read from |
 | `--no-opencode`, `AGENT_DASHBOARD_OPENCODE=0` | | Don't read OpenCode sessions |
 | `--project`, `AGENT_DASHBOARD_PROJECT` | all projects | Default project filter: a path (`.` = current folder) or a folder name; `?project=all` in the URL shows everything again |
@@ -256,6 +266,7 @@ Claude Code ──writes──▶ ~/.claude/projects/*/*.jsonl ──parse──
      │                                                         ▼
      └─hooks (plugin)─▶ POST /api/events ─▶ SQLite ─▶ merge ─▶ Next.js page ◀─SSE─ /api/stream
                                                                ▲
+Codex ──writes──▶ ~/.codex/sessions/YYYY/MM/DD/*.jsonl ─parse──┤
 OpenCode ──writes──▶ ~/.local/share/opencode/opencode.db ─read─┘
 ```
 
@@ -263,6 +274,12 @@ OpenCode ──writes──▶ ~/.local/share/opencode/opencode.db ─read─┘
   into a small event schema ([`src/lib/schema.ts`](src/lib/schema.ts)): prompts,
   replies, thinking, tool calls, file changes with diffs, subagents, token usage.
   Format quirks are documented at the top of the file.
+- [`src/lib/codex/parser.ts`](src/lib/codex/parser.ts) reads Codex messages, available
+  reasoning summaries, tool calls and results. It counts changes in cumulative
+  usage, splitting out cached input and keeping reasoning within output.
+  Successful `apply_patch` calls supply file changes and diffs. Arbitrary shell
+  writes aren't inferred. Child rollouts with a recorded parent thread are
+  grouped into that session. Dashboard IDs use a `codex-` prefix.
 - [`src/lib/opencode/parser.ts`](src/lib/opencode/parser.ts) does the same for
   OpenCode's database rows (both the 1.x `message`/`part` tables and the 2.x
   `session_message`/`session_part` tables); the database is opened read-only.
@@ -299,10 +316,12 @@ npm run lint
 npm run typecheck
 ```
 
-`npm run demo` writes made-up Claude Code and OpenCode sessions to `.demo/` and starts
-the dashboard on them, without touching your own sessions. Two of them show Agent
+`npm run demo` writes made-up Claude Code, Codex and OpenCode sessions to `.demo/` and starts
+the dashboard on them, without touching your own sessions. Examples of Agent
 Health at work:
 
+- **Fix the crash when the catalog is empty** (`inventory`): Codex runs pytest,
+  patches the failing function and reruns the tests successfully.
 - **Fix the failing CI build** (`data-pipeline`): a possible loop (the same failing
   build three times), an 11-minute idle gap, a long-running e2e run and an
   interrupted end.

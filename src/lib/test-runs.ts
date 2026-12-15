@@ -1,7 +1,7 @@
 /**
  * Agent Health: test runs.
  *
- * Test runs are shell tool calls (Claude Code `Bash`, OpenCode `bash`/`shell`)
+ * Test runs are shell tool calls (Claude Code `Bash`, OpenCode `bash`/`shell`, Codex `exec_command`)
  * whose command runs a test suite. They get their own event type in the UI with
  * a red/green marker, and two checks build on them:
  *
@@ -11,7 +11,7 @@
  * - Test edited after a failure: a test run failed and the agent then changed a
  *   test file before running the tests again.
  *
- * Detection works on the shared event schema, so Claude Code and OpenCode
+ * Detection works on the shared event schema, so all agent
  * sessions are treated alike. Everything here is a heuristic.
  */
 import type { FileChangeEvent, SessionEvent, ToolCallEvent } from "./schema";
@@ -58,7 +58,7 @@ export interface TestInsights {
   last?: TestRun;
 }
 
-const SHELL_TOOLS = new Set(["Bash", "bash", "shell"]);
+const SHELL_TOOLS = new Set(["Bash", "bash", "shell", "exec_command", "shell_command", "local_shell"]);
 
 /** Runner patterns, matched against one command segment (env vars and wrappers stripped). */
 const RUNNERS: { re: RegExp; name: (m: RegExpMatchArray) => string }[] = [
@@ -188,7 +188,11 @@ export function parseTestOutput(output: string): Outcome {
 
 const commandOf = (input: unknown): string | undefined => {
   if (!input || typeof input !== "object") return undefined;
-  const c = (input as Record<string, unknown>).command;
+  const args = input as Record<string, unknown>;
+  const c = args.command ?? args.cmd;
+  if (Array.isArray(c) && c.every((s) => typeof s === "string")) {
+    return /^-l?c$/.test(c[1]) ? c[2] : c.join(" ");
+  }
   return typeof c === "string" ? c : undefined;
 };
 

@@ -95,6 +95,7 @@ interface RawLine {
 }
 
 export interface TranscriptMeta {
+  startedAt?: string;
   sessionId?: string;
   aiTitle?: string;
   customTitle?: string;
@@ -202,7 +203,7 @@ const SKIPPED_LINE = /^\{"type":"(api-request-blob|api-request|file-history-snap
 const DEFAULT_TEXT_LIMIT = 32 * 1024;
 
 /** Caps every string inside a tool input (e.g. the content of a Write). */
-function capValue(v: unknown, max: number, hit: { cut: boolean }, depth = 0): unknown {
+export function capValue(v: unknown, max: number, hit: { cut: boolean }, depth = 0): unknown {
   if (typeof v === "string") {
     if (v.length <= max) return v;
     hit.cut = true;
@@ -630,13 +631,15 @@ export function assembleSession(id: string, main: ParsedTranscript, subs: Parsed
     omittedLines += sub.omittedLines ?? 0;
   }
   const events = sortEvents(all);
-  if (events.length) {
+  const start = main.meta.startedAt;
+  const first = events[0]?.timestamp;
+  if (first || start) {
     events.unshift({
       id: `${id}:start`,
       kind: "session_start",
       sessionId: id,
-      timestamp: events[0].timestamp,
-      source: SOURCE,
+      timestamp: start && (!first || Date.parse(start) < Date.parse(first)) ? start : first,
+      source: main.meta.source ?? SOURCE,
       cwd: main.meta.cwd,
       gitBranch: main.meta.gitBranch,
       agentVersion: main.meta.agentVersion,

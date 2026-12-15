@@ -1,0 +1,311 @@
+/**
+ * Codex rollouts are append-only JSONL. response_item contains model messages
+ * and paired calls/results. event_msg mirrors many of those items, but also
+ * carries usage snapshots, interruptions and turn timing.
+ */
+import path from "node:path";
+import { capValue, toolResultText, type ParsedTranscript, type ParseOptions } from "../claude/parser";
+import { emptyUsage, type FileChangeEvent, type SessionEvent, type SubagentEvent, type ToolCallEvent } from "../schema";
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => v && typeof v === "object" && !Array.isArray(v) ? v as Obj : {};
+const str = (v: unknown) => typeof v === "string" ? v : undefined;
+const count = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0;
+
+function decode(v: unknown) {
+  if (typeof v !== "string") return v;
+  try {
+    return JSON.parse(v) as unknown;
+  } catch {
+    return v;
+  }
+}
+
+function blocks(v: unknown): string {
+  if (!Array.isArray(v)) return str(v) ?? "";
+  return v.map((b) => str(obj(b).text)).filter(Boolean).join("\n");
+}
+
+const CONTEXT = /^\s*(?:# AGENTS\.md instructions for |<(?:environment_context|permissions instructions|user_instructions|subagent_notification|turn_aborted|skill|INSTRUCTIONS)\b)/i;
+
+type MessageKind = "user_prompt" | "assistant_message" | "thinking";
+function message(p: Obj): { kind: MessageKind; text?: string } | undefined {
+  switch (p.type) {
+    case "user_message":
+      return { kind: "user_prompt", text: str(p.message) };
+    case "agent_message":
+      return { kind: "assistant_message", text: str(p.message) };
+    case "agent_reasoning":
+      return { kind: "thinking", text: str(p.text) };
+    case "reasoning":
+      return { kind: "thinking", text: blocks(p.summary) };
+    case "message": {
+      const text = blocks(p.content);
+      if (p.role === "assistant") return { kind: "assistant_message", text };
+      // Codex sends project instructions, context and notifications as user-role messages.
+      if (p.role !== "user" || CONTEXT.test(text)) return;
+      return { kind: "user_prompt", text };
+    }
+  }
+}
+
+function toolInput(p: Obj): unknown {
+  if (p.type === "custom_tool_call") return { input: p.input };
+  if (p.type === "local_shell_call") return p.action;
+  return decode(p.arguments) ?? {};
+}
+
+function toolOutput(p: Obj) {
+  // Older shell calls and apply_patch wrap the output and exit code in JSON.
+  const value = typeof p.output === "string" && p.output.startsWith("{") ? decode(p.output) : p.output;
+  const data = obj(value);
+  const text = str(data.output) ?? toolResultText(p.output);
+  const code = obj(data.metadata).exit_code ?? data.exit_code ??
+    /^(?:Process exited with code|Exit code:)\s*(-?\d+)/im.exec(text)?.[1];
+  const failed = code != null ? Number(code) !== 0 : data.success === false || Boolean(data.error) ||
+    /^(?:apply_patch (?:verification )?failed|Failed to (?:apply|read file|write file)|unsupported (?:custom tool |tool )?call|execution error|exec_command failed|aborted by user|Error:)/i.test(text);
+  const success = Number(code) === 0 || data.success === true || /^(?:Success\. Updated the following files|Done!?$|ok$)/im.test(text);
+  return { text, failed, success, childId: str(data.agent_id) };
+}
+
+type Change = Pick<FileChangeEvent, "path" | "operation" | "linesAdded" | "linesRemoved" | "diff" | "truncated">;
+
+/** Split before capping the input so even the last file of a large patch is counted. */
+function patchChanges(patch: string, cwd: string | undefined, limit: number): Change[] {
+  const changes: Change[] = [];
+  let change: Change | undefined;
+  const resolve = (file: string) => !cwd || path.isAbsolute(file) || /^[A-Za-z]:[\\/]/.test(file) ? file : path.join(cwd, file);
+  for (const line of patch.split(/\r?\n/)) {
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
+    if (header) {
+      change = {
+        path: resolve(header[2]),
+        operation: header[1] === "Add" ? "create" : header[1] === "Delete" ? "delete" : "edit",
+      };
+      if (change.operation !== "delete") change.linesAdded = change.linesRemoved = 0;
+      changes.push(change);
+    } else if (change && line.startsWith("*** Move to: ")) {
+      change.path = resolve(line.slice("*** Move to: ".length));
+    } else if (change && /^[+\- @]/.test(line)) {
+      if (line.startsWith("+")) change.linesAdded = (change.linesAdded ?? 0) + 1;
+      if (line.startsWith("-")) change.linesRemoved = (change.linesRemoved ?? 0) + 1;
+      if (change.truncated) continue;
+      const diff = change.diff ? change.diff + "\n" + line : line;
+      if (diff.length > limit) change.truncated = true;
+      change.diff = diff.slice(0, limit);
+    }
+  }
+  return changes;
+}
+
+type Base = Pick<SessionEvent, "id" | "sessionId" | "timestamp" | "agentId" | "source">;
+type Pending = { call: ToolCallEvent; changes?: Change[]; sub?: SubagentEvent };
+
+export class CodexParser {
+  approxBytes = 0;
+  private readonly transcript: Required<ParsedTranscript> = { events: [], meta: { source: "codex" }, invalidLines: 0, omittedLines: 0 };
+  private readonly pending = new Map<string, Pending>();
+  private readonly limit: number;
+  private model?: string;
+  private totals = emptyUsage();
+  private previous?: { kind: string; text: string; origin: string };
+
+  constructor(private readonly opts: ParseOptions & { sessionId: string }) {
+    this.limit = opts.textLimit ?? 32 * 1024;
+  }
+
+  result() {
+    return this.transcript;
+  }
+
+  private push(e: SessionEvent) {
+    this.approxBytes += 300;
+    this.transcript.events.push(e);
+  }
+
+  private cap(e: SessionEvent, text: string) {
+    this.approxBytes += Math.min(text.length, this.limit) * 2;
+    if (text.length <= this.limit) return text;
+    e.truncated = true;
+    return text.slice(0, this.limit) + "\n… (more characters not loaded)";
+  }
+
+  private base(timestamp: string, offset: number): Base {
+    const { sessionId, agentId } = this.opts;
+    // Offsets remain stable across appends and also locate uncapped text on demand.
+    return { id: `${agentId ?? "main"}:${offset}`, sessionId, agentId, timestamp, source: "codex" };
+  }
+
+  private usage(base: Base, total: unknown, last: unknown) {
+    // Rate-limit updates can repeat a snapshot. Newer clients also log the
+    // same totals in token_usage_record. Take only the increase per counter.
+    const u = obj(total ?? last);
+    if (typeof u.input_tokens !== "number") return;
+    const cacheRead = count(u.cached_input_tokens);
+    const cacheCreation = count(u.cache_write_input_tokens);
+    const usage = {
+      input: Math.max(0, u.input_tokens - cacheRead - cacheCreation),
+      cacheRead, cacheCreation,
+      output: count(u.output_tokens),
+      thinking: count(u.reasoning_output_tokens),
+    };
+    for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
+      const current = usage[key];
+      if (total) usage[key] = Math.max(0, current - this.totals[key]);
+      this.totals[key] = total ? current : this.totals[key] + current;
+    }
+    if (Object.values(usage).some(Boolean)) {
+      this.push({ ...base, kind: "token_usage", messageId: base.id, model: this.model, usage });
+    }
+  }
+
+  private start(base: Base, p: Obj) {
+    const name = p.type === "local_shell_call" ? "local_shell" : str(p.name);
+    const toolUseId = str(p.call_id) ?? str(p.id);
+    if (!name || !toolUseId) return;
+    const input = toolInput(p);
+    const hit = { cut: false };
+    const call: ToolCallEvent = { ...base, kind: "tool_call", toolUseId, name, input: capValue(input, this.limit, hit) };
+    if (hit.cut) call.truncated = true;
+    this.approxBytes += (JSON.stringify(call.input)?.length ?? 0) * 2;
+    this.push(call);
+    const pending: Pending = { call };
+    this.pending.set(toolUseId, pending);
+    const args = obj(input);
+    if (name === "apply_patch") {
+      const patch = str(args.input) ?? str(args.patch) ?? str(input);
+      if (patch) pending.changes = patchChanges(patch, this.transcript.meta.cwd, this.limit);
+    }
+    if (name === "spawn_agent") {
+      const sub: SubagentEvent = {
+        ...base, id: base.id + ":subagent", kind: "subagent", toolUseId, subagentType: str(args.agent_type),
+      };
+      const prompt = str(args.message) ?? blocks(args.items);
+      if (prompt) sub.prompt = this.cap(sub, prompt);
+      pending.sub = sub;
+      this.push(sub);
+    }
+  }
+
+  private finish(timestamp: string, p: Obj, omittedBytes?: number) {
+    const id = str(p.call_id);
+    const pending = id && this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    const { call, changes, sub } = pending;
+    const result = toolOutput(p);
+    call.output = this.cap(call, result.text);
+    call.completedAt = timestamp;
+    call.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(call.timestamp));
+    call.isError = result.failed;
+    if (sub) sub.childId = result.childId;
+    if (omittedBytes) {
+      call.truncated = true;
+      call.omittedField = "output";
+      call.omittedBytes = omittedBytes;
+      return;
+    }
+    if (!changes || call.isError || !result.success) return;
+    changes.forEach((change, i) => {
+      this.approxBytes += (change.diff?.length ?? 0) * 2;
+      this.push({
+        ...change, id: call.id + ":file:" + i, sessionId: call.sessionId, source: "codex",
+        agentId: call.agentId, timestamp, kind: "file_change", toolUseId: id,
+      });
+    });
+  }
+
+  addOversized(head: string, tail: string, bytes: number, offset: number) {
+    this.transcript.omittedLines++;
+    const type = /"type"\s*:\s*"((?:function|custom_tool)_call(?:_output)?)"/.exec(head)?.[1];
+    const timestamp = /"timestamp"\s*:\s*"([^"]+)"/.exec(head)?.[1];
+    const call_id = /"call_id"\s*:\s*"([^"]+)"/.exec(head + tail)?.[1];
+    if (!timestamp || !type || !call_id) return;
+    const note = `(not loaded: transcript line of ${bytes} bytes exceeds the line limit)`;
+    if (type.endsWith("_output")) return this.finish(timestamp, { call_id, output: note }, bytes);
+    const name = /"name"\s*:\s*"([^"]+)"/.exec(head)?.[1];
+    if (!name) return;
+    const call: ToolCallEvent = {
+      ...this.base(timestamp, offset), kind: "tool_call", name, toolUseId: call_id, input: { note },
+      truncated: true, omittedBytes: bytes, omittedField: "input",
+    };
+    this.pending.set(call_id, { call });
+    this.push(call);
+  }
+
+  addLine(line: string, offset: number) {
+    let record: Obj;
+    try {
+      record = obj(JSON.parse(line));
+    } catch {
+      this.transcript.invalidLines++;
+      return;
+    }
+    const p = obj(record.payload);
+    const { meta } = this.transcript;
+    if (record.type === "session_meta") {
+      const start = str(p.timestamp) ?? str(record.timestamp);
+      if (start && Number.isFinite(Date.parse(start))) meta.startedAt = start;
+      meta.cwd = str(p.cwd);
+      meta.gitBranch = str(obj(p.git).branch);
+      meta.agentVersion = str(p.cli_version);
+      return;
+    }
+    if (record.type === "turn_context") {
+      meta.cwd ??= str(p.cwd);
+      this.model = str(p.model) ?? this.model;
+      return;
+    }
+    const timestamp = str(record.timestamp);
+    if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return;
+    const base = this.base(timestamp, offset);
+    if (record.type === "token_usage_record") return this.usage(base, p.thread_token_usage, p.usage);
+    if (record.type !== "response_item" && record.type !== "event_msg") return;
+
+    const m = message(p);
+    if (m?.text?.trim()) {
+      const text = m.text;
+      const prev = this.previous;
+      this.previous = undefined;
+      if (prev?.kind === m.kind && prev.origin !== record.type && prev.text === text.slice(0, this.limit)) return;
+      this.previous = { kind: m.kind, origin: record.type, text: text.slice(0, this.limit) };
+      const e: Extract<SessionEvent, { kind: MessageKind }> = { ...base, kind: m.kind, text: "" };
+      if (e.kind === "assistant_message") e.model = this.model;
+      e.text = this.cap(e, text);
+      this.push(e);
+      return;
+    }
+    switch (p.type) {
+      case "token_count": {
+        const info = obj(p.info);
+        return this.usage(base, info.total_token_usage, info.last_token_usage);
+      }
+      case "web_search_call": {
+        const toolUseId = str(p.id) ?? base.id;
+        this.start(base, { name: "web_search", call_id: toolUseId, arguments: p.action });
+        this.finish(timestamp, { call_id: toolUseId, output: p.status === "failed" ? "Error: web search failed" : p.status });
+        break;
+      }
+      case "function_call":
+      case "custom_tool_call":
+      case "local_shell_call":
+        return this.start(base, p);
+      case "function_call_output":
+      case "custom_tool_call_output":
+        return this.finish(timestamp, p);
+      case "turn_aborted":
+      case "error": {
+        const e: SessionEvent = { ...base, kind: "system", subtype: p.type === "error" ? "api_error" : "interrupted" };
+        const text = str(p.message) ?? str(p.reason);
+        if (text) e.text = this.cap(e, text);
+        this.push(e);
+        break;
+      }
+      case "task_complete":
+        if (typeof p.duration_ms === "number") {
+          this.push({ ...base, kind: "system", subtype: "turn_duration", durationMs: p.duration_ms });
+        }
+        break;
+    }
+  }
+}

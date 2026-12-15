@@ -54,11 +54,10 @@ export interface FlowGraph {
 
 const COL = { prompt: 0, agent: 300, tool: 600, subTool: 900, file: 1200 };
 const ROW = 74;
-/** Claude Code: Task/Agent; OpenCode: task (1.x) / subagent (2.x). */
 /** Shell calls that run tests are grouped into their own node. */
 export const TESTS_LABEL = "Tests";
 
-const SUBAGENT_TOOLS = new Set(["Task", "Agent", "task", "subagent"]);
+const SUBAGENT_TOOLS = new Set(["Task", "Agent", "task", "subagent", "spawn_agent"]);
 
 function shortPath(p: string, cwd?: string): string {
   const rel = cwd && p.startsWith(cwd + "/") ? p.slice(cwd.length + 1) : p;
@@ -257,7 +256,8 @@ function buildFlow(events: SessionEvent[], cwd?: string) {
         member(sub.id, e);
         const call = callById.get(e.toolUseId);
         if (call) member(sub.id, call);
-        unassignedSubagents.push(sub);
+        if (e.childId) subagentByAgentId.set(e.childId, sub);
+        else unassignedSubagents.push(sub);
         addEdge(a.id, sub.id, t);
         continue;
       }

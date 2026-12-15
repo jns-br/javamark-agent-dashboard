@@ -8,7 +8,7 @@
  * - Session end: how the session ended, as far as the log tells.
  * - Test runs: red/green test runs and claims they don't back (see test-runs.ts).
  *
- * Everything works on the shared event schema, so Claude Code and OpenCode
+ * Everything works on the shared event schema, so all agent
  * sessions are treated alike.
  */
 import type { SessionEvent, ToolCallEvent } from "./schema";

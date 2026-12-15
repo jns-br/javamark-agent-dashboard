@@ -1,0 +1,157 @@
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadFullText } from "@/lib/claude/fulltext";
+import { sessionsFor } from "@/lib/claude/project-filter";
+import { getSession, listSessions, transcriptFingerprints } from "@/lib/claude/store";
+import { buildFlowGraph } from "@/lib/graph";
+import { analyzeSession } from "@/lib/insights";
+import { agentLabel, totalTokens } from "@/lib/format";
+
+const id = "01951351-10b1-713a-9fd0-59510cc8a786";
+const sessionId = `codex-${id}`;
+let home: string;
+let file: string;
+const row = (s: number, type: string, payload: unknown) =>
+  JSON.stringify({ timestamp: new Date(Date.UTC(2026, 0, 1, 10, 0, s)).toISOString(), type, payload }) + "\n";
+const item = (s: number, payload: unknown) => row(s, "response_item", payload);
+const event = (s: number, payload: unknown) => row(s, "event_msg", payload);
+const msg = (s: number, role: string, text: string) =>
+  item(s, { type: "message", role, content: [{ type: role === "assistant" ? "output_text" : "input_text", text }] });
+const call = (s: number, call_id: string, name: string, args: unknown) =>
+  item(s, { type: "function_call", call_id, name, arguments: JSON.stringify(args) });
+const result = (s: number, call_id: string, output: string) => item(s, { type: "function_call_output", call_id, output });
+const header = row(0, "session_meta", { id, cwd: "/dev/shop", cli_version: "0.172.0", git: { branch: "fix" } });
+const prompt = msg(1, "user", "Fix the tests");
+
+beforeEach(() => {
+  home = mkdtempSync(path.join(os.tmpdir(), "codex-dashboard-"));
+  vi.stubEnv("CODEX_HOME", home);
+  vi.stubEnv("CODEX_SESSIONS_DIR", undefined);
+  vi.stubEnv("AGENT_DASHBOARD_CODEX", "1");
+  vi.stubEnv("CLAUDE_PROJECTS_DIR", path.join(home, "claude"));
+  file = path.join(home, "sessions", "2026", "01", "01", `rollout-2026-01-01T10-00-00-${id}.jsonl`);
+  mkdirSync(path.dirname(file), { recursive: true });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe("Codex rollouts", () => {
+  it("lists projects, ignores injected context and counts mirrored messages and token snapshots once", async () => {
+    const usage = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10, reasoning_output_tokens: 6 };
+    const snapshot = event(2, { type: "token_count", info: { total_token_usage: usage, last_token_usage: usage } });
+    writeFileSync(file, header +
+      msg(0, "developer", "Rules") + msg(0, "user", "# AGENTS.md instructions for /dev/shop") +
+      msg(0, "user", "<environment_context>...</environment_context>") +
+      row(1, "turn_context", { model: "gpt-5.4" }) + prompt + event(1, { type: "user_message", message: "Fix the tests" }) +
+      item(2, { type: "reasoning", summary: [{ type: "summary_text", text: "Check tests" }], encrypted_content: "private" }) +
+      row(2, "token_usage_record", { usage, thread_token_usage: usage }) + snapshot + snapshot +
+      "invalid\n" + event(3, { type: "agent_message", message: "Fixed" }) + msg(3, "assistant", "Fixed") +
+      event(4, { type: "token_count", info: { total_token_usage: { ...usage, input_tokens: 150, output_tokens: 20 } } }) +
+      event(4, { type: "task_complete", duration_ms: 3000, last_agent_message: "Fixed" }));
+    const { sessions } = await sessionsFor("shop");
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      id: sessionId, title: "Fix the tests", cwd: "/dev/shop", gitBranch: "fix", agentVersion: "0.172.0",
+      source: "codex", durationMs: 4000, userPromptCount: 1, assistantMessageCount: 1, models: ["gpt-5.4"], activeDurationMs: 3000,
+      tokens: { input: 110, cacheRead: 40, cacheCreation: 0, output: 20, thinking: 6 },
+    });
+    expect(totalTokens(sessions[0].tokens)).toBe(170);
+    expect(agentLabel(sessions[0].source)).toBe("Codex");
+    const { events } = (await getSession(sessionId))!;
+    expect(events.every((e) => e.source === "codex" && e.sessionId === sessionId)).toBe(true);
+    expect(events.find((e) => e.kind === "thinking")?.text).toBe("Check tests");
+    expect(buildFlowGraph(events).turns).toBe(1);
+    expect(analyzeSession(events).end.status).toBe("completed");
+  });
+
+  it("tails incomplete lines, matches out-of-order results and detects test failures", async () => {
+    const done = result(7, "a", "Chunk ID: f00\nProcess exited with code 1\nOutput:\n1 failed, 4 passed in 0.1s");
+    writeFileSync(file, header + prompt + call(2, "a", "exec_command", { cmd: "pytest -q" }) +
+      call(3, "b", "shell", { command: ["bash", "-lc", "pwd"] }) +
+      result(4, "b", JSON.stringify({ output: "/dev/shop", metadata: { exit_code: 0 } })) + done.slice(0, 30));
+    const fp = (await transcriptFingerprints()).get(sessionId);
+    expect(fp).toBeDefined();
+    const before = (await getSession(sessionId))!;
+    expect(before.live).toBe(true);
+    expect(analyzeSession(before.events).tests.last).toBeUndefined();
+    appendFileSync(file, done.slice(30) + event(8, { type: "turn_aborted", reason: "interrupted" }));
+    expect((await transcriptFingerprints()).get(sessionId)).not.toBe(fp);
+    const { events, summary } = (await getSession(sessionId))!;
+    expect(summary.toolCallCount).toBe(2);
+    expect(summary.toolUsage.exec_command).toMatchObject({ errors: 1, totalDurationMs: 5000 });
+    expect(events.filter((e) => e.kind === "tool_call")[1].output).toBe("/dev/shop");
+    expect(analyzeSession(events).tests.last).toMatchObject({ status: "fail", runner: "pytest" });
+    expect(analyzeSession(events).end.status).toBe("interrupted");
+    expect(buildFlowGraph(events).nodes.some((n) => n.label === "Tests")).toBe(true);
+  });
+
+  it("keeps diffs only for successful patches, even with capped input, and reloads original fields", async () => {
+    vi.stubEnv("AGENT_DASHBOARD_MAX_TEXT_KB", "1");
+    const long = "x".repeat(3000);
+    const patch = `*** Begin Patch\n*** Add File: a\n+${long}\n*** Update File: b\n@@\n-old\n+new\n*** Delete File: c\n*** End Patch`;
+    writeFileSync(file, header + prompt +
+      item(2, { type: "custom_tool_call", name: "apply_patch", call_id: "p", input: patch }) +
+      item(3, { type: "custom_tool_call_output", call_id: "p", output: "Success. Updated the following files:\nA a\nM b\nD c" }) +
+      call(4, "p2", "apply_patch", { input: "*** Begin Patch\n*** Delete File: d\n*** End Patch" }) +
+      result(5, "p2", "apply_patch verification failed: " + long) + msg(6, "assistant", long));
+    expect((await listSessions())[0].filesChanged).toEqual(["/dev/shop/a", "/dev/shop/b", "/dev/shop/c"]);
+    const { events } = (await getSession(sessionId))!;
+    const changes = events.filter((e) => e.kind === "file_change");
+    expect(changes.map((e) => e.operation)).toEqual(["create", "edit", "delete"]);
+    expect(changes[1]).toMatchObject({ linesAdded: 1, linesRemoved: 1, diff: "@@\n-old\n+new" });
+    const [a, b] = events.filter((e) => e.kind === "tool_call");
+    expect(a.truncated && b.isError).toBe(true);
+    expect(await loadFullText({ sessionId, eventId: a.id, field: "input" })).toEqual({ status: "ok", text: JSON.stringify({ input: patch }, null, 2) });
+    expect(await loadFullText({ sessionId, eventId: b.id, field: "output" })).toEqual({ status: "ok", text: "apply_patch verification failed: " + long });
+    expect(await loadFullText({ sessionId, eventId: events.at(-1)!.id, field: "text" })).toEqual({ status: "ok", text: long });
+  });
+
+  it("marks oversized results as complete and locates their raw line", async () => {
+    vi.stubEnv("AGENT_DASHBOARD_MAX_LINE_MB", "0.001");
+    const prefix = header + prompt + call(2, "large", "exec_command", { cmd: "ls" });
+    const output = result(3, "large", "x".repeat(100_000));
+    writeFileSync(file, prefix + output);
+    const { events, summary } = (await getSession(sessionId))!;
+    const tool = events.find((e) => e.kind === "tool_call")!;
+    expect(summary.omittedLines).toBe(1);
+    expect(tool).toMatchObject({ durationMs: 1000, omittedField: "output", truncated: true });
+    expect(await loadFullText({ sessionId, eventId: tool.id, field: "output" })).toEqual({
+      status: "oversized", file, offset: Buffer.byteLength(prefix), bytes: Buffer.byteLength(output) - 1,
+    });
+  });
+
+  it("groups child rollouts under the parent and refreshes when a child changes", async () => {
+    writeFileSync(file, header + prompt + call(2, "spawn", "spawn_agent", { agent_type: "explorer", message: "Inspect" }) +
+      result(4, "spawn", JSON.stringify({ agent_id: "child" })));
+    const child = path.join(path.dirname(file), "rollout-child.jsonl");
+    writeFileSync(child, row(3, "session_meta", { id: "child", source: { subagent: { thread_spawn: { parent_thread_id: id } } } }) +
+      msg(3, "user", "Inspect") + call(4, "run", "exec_command", { cmd: "ls" }));
+    expect(await listSessions()).toHaveLength(1);
+    const fp = (await transcriptFingerprints()).get(sessionId);
+    appendFileSync(child, result(5, "run", "demo"));
+    expect((await transcriptFingerprints()).get(sessionId)).not.toBe(fp);
+    const { summary, events } = (await getSession(sessionId))!;
+    expect(summary).toMatchObject({ subagentCount: 1, userPromptCount: 1, toolCallCount: 2 });
+    expect(buildFlowGraph(events).nodes.find((n) => n.label === "exec_command")?.parent).toBe("subagent:spawn");
+    const run = events.find((e) => e.kind === "tool_call" && e.agentId)!;
+    expect(await loadFullText({ sessionId, agentId: run.agentId, eventId: run.id, field: "output" })).toEqual({ status: "ok", text: "demo" });
+  });
+
+  it("respects directory overrides and opt-out, skips unrelated files and cannot follow supplied paths", async () => {
+    vi.stubEnv("CODEX_SESSIONS_DIR", home);
+    writeFileSync(path.join(home, "rollout-example.jsonl"), header + prompt);
+    writeFileSync(path.join(home, "rollout-invalid.jsonl"), "{");
+    writeFileSync(path.join(home, "history.jsonl"), row(0, "session_meta", { id: "other" }));
+    expect(await listSessions()).toHaveLength(1);
+    expect(await getSession("codex-../history")).toBeUndefined();
+    vi.stubEnv("AGENT_DASHBOARD_CODEX", "0");
+    expect(await listSessions()).toEqual([]);
+    expect(await getSession(sessionId)).toBeUndefined();
+    expect((await transcriptFingerprints()).size).toBe(0);
+  });
+});

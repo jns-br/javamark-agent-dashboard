@@ -1,11 +1,11 @@
 /**
  * Shared event schema for agent sessions.
  *
- * Every source (Claude Code transcripts, Claude Code hooks, later OpenCode)
+ * Every source (Claude Code transcripts and hooks, Codex, OpenCode)
  * is translated into these types, so the UI only ever deals with one shape.
  */
 
-export type AgentSource = "claude-code" | "opencode";
+export type AgentSource = "claude-code" | "opencode" | "codex";
 
 export interface TokenUsage {
   /** Uncached input tokens. */
@@ -106,6 +106,8 @@ export interface FileChangeEvent extends BaseEvent {
 export interface SubagentEvent extends BaseEvent {
   kind: "subagent";
   toolUseId: string;
+  /** Child session id when the spawning tool returns it. */
+  childId?: string;
   subagentType?: string;
   description?: string;
   prompt?: string;

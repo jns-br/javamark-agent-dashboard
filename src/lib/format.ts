@@ -1,7 +1,12 @@
 import type { AgentSource, TokenUsage } from "./schema";
 
 /** Display name of the agent that wrote a session. */
-export const agentLabel = (source: AgentSource) => (source === "opencode" ? "OpenCode" : "Claude Code");
+const AGENT_LABELS: Record<AgentSource, string> = {
+  "claude-code": "Claude Code",
+  opencode: "OpenCode",
+  codex: "Codex",
+};
+export const agentLabel = (source: AgentSource) => AGENT_LABELS[source];
 
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
@@ -76,7 +81,7 @@ export function projectName(cwd?: string): string {
 export function toolInputSummary(input: unknown): string {
   if (input == null || typeof input !== "object") return String(input ?? "");
   const i = input as Record<string, unknown>;
-  for (const key of ["command", "file_path", "notebook_path", "pattern", "description", "query", "url", "skill", "prompt"]) {
+  for (const key of ["command", "cmd", "file_path", "notebook_path", "pattern", "description", "query", "url", "skill", "prompt"]) {
     if (typeof i[key] === "string") return i[key] as string;
   }
   return JSON.stringify(input);
