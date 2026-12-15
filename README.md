@@ -107,7 +107,8 @@ npx github:mgoericke/javamark-agent-dashboard#v0.5.0
 - **Agent Flow:** an animated graph of the session: prompts, agent turns, tools grouped
   per turn (with call counts and failures), subagents as their own branches, and the
   files they touched. Tools that ran the same call in circles get an orange
-  **↻ possible loop** marker.
+  **↻ possible loop** marker. Test runs get their own **Tests** node with a green or
+  red marker for the last run (it changes as the replay moves on).
 - **Agent Replay:** play the session back at 1–8×, pause, scrub or step turn by turn
   while the camera follows the activity.
 - **Agent Inspector:** click (or focus and press Enter) any node to see what was
@@ -116,7 +117,7 @@ npx github:mgoericke/javamark-agent-dashboard#v0.5.0
 - **Agent Ledger:** a one-sentence summary plus tiles for prompts, tool calls, failed
   calls, fresh vs. cached tokens and duration, tool usage and changed files.
 - **Agent Timeline:** every event in order, grouped by turn, filterable (prompts,
-  replies, tool calls, file changes, failures, possible loops, idle), with a jump
+  replies, tool calls, file changes, failures, possible loops, idle, test runs), with a jump
   back into the graph. Pauses of 2 minutes or more show up as idle rows.
 - **Agent Health:** spots where a session got stuck, for Claude Code and OpenCode:
   - *Possible loops:* the same tool with the same input (key order ignored) three
@@ -131,8 +132,28 @@ npx github:mgoericke/javamark-agent-dashboard#v0.5.0
     tool call), Cut off (the log stops mid-work), Unanswered, or Running for live
     sessions. Shown next to the session title, in the Agent Ledger and at the end of
     the timeline.
+  - *Test runs (red/green):* shell calls that run tests (`npm test`, `npm run e2e`, `test:*` scripts, `vitest`, `jest`,
+    `pytest`, `mvn test`, `gradle test`, `go test`, `cargo test`, `dotnet test`,
+    `rspec`, `phpunit`, `make test` and more) show up as **Test** events. Green or red
+    comes from the exit code, and from the runner's summary when the exit code is
+    hidden (`npm test | tail`); pass/fail counts are shown when the runner prints them.
+    A run that exits with 0 but prints no summary the dashboard recognizes is shown
+    as **no result** (gray), not green.
+    Two warnings build on them:
+    - *Says tests pass, but the last run was red* (or there was no test run at all,
+      or files changed after the last green run): the agent's reply claims green
+      tests and the last test run before it does not back that up.
+    - *Test file changed after a failed run:* a test run failed and the agent then
+      edited a test file before running the tests again. Sometimes that is the right
+      fix, sometimes it is the agent bending the test, so take a look. Undoing its
+      own earlier test change (a revert) does not count.
+
+    Warnings appear next to the session title, in the Agent Ledger and as red rows
+    in the timeline, with a link to the test run they refer to.
 
   These are heuristics on the logs, so treat them as a hint where to look.
+
+  ![Agent Health with test runs: red and green runs, a test edited after a failure and "tests pass" claims that the runs don't back up](docs/screenshots/08-agent-health.png)
 - **Agent Live:** the Claude Code plugin streams hook events, so running sessions
   update while the agent works (transcript polling works without it, just slower).
   OpenCode sessions update from its database every 1.5 s.
@@ -272,10 +293,23 @@ Built with [Next.js](https://nextjs.org), [React Flow](https://reactflow.dev),
 ```bash
 npm install
 npm run dev        # http://127.0.0.1:3737
+npm run demo       # demo sessions only, http://127.0.0.1:3738
 npm test
 npm run lint
 npm run typecheck
 ```
+
+`npm run demo` writes made-up Claude Code and OpenCode sessions to `.demo/` and starts
+the dashboard on them, without touching your own sessions. Two of them show Agent
+Health at work:
+
+- **Fix the failing CI build** (`data-pipeline`): a possible loop (the same failing
+  build three times), an 11-minute idle gap, a long-running e2e run and an
+  interrupted end.
+- **Fix the price rounding bug** (`shop-api`): red test runs, the agent changing the
+  expected value in the test after a failure, "all tests pass" on a red run, a green
+  run after the user objects (the agent reverts its test change, which is not
+  flagged), and finally "tests are green" after a change that was never tested.
 
 ## License
 
