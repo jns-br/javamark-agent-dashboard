@@ -259,6 +259,7 @@ npx github:mgoericke/javamark-agent-dashboard --port 4000 --no-open
 | `--projects`, `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Transcript folder (same as above, as a flag) |
 | `--opencode-dir`, `OPENCODE_DATA_DIR` | `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`) | Where OpenCode's `opencode*.db` is read from |
 | `--no-opencode`, `AGENT_DASHBOARD_OPENCODE=0` | | Don't read OpenCode sessions |
+| `--no-mask-secrets`, `AGENT_DASHBOARD_MASK_SECRETS=0` | masking on | Show secrets unmasked (see [Privacy](#privacy)) |
 | `--project`, `AGENT_DASHBOARD_PROJECT` | all projects | Default project filter: a path (`.` = current folder) or a folder name; `?project=all` in the URL shows everything again |
 
 ### Limits
@@ -319,9 +320,18 @@ that still exist there.
 
 - **Transcripts are plain text and can contain secrets.** If a session read a `.env` file
   or a command printed a token, that value is in the Claude Code JSONL transcript or the
-  OpenCode database, and the dashboard shows it in the Agent Inspector, Agent Timeline and
-  diffs. Check screenshots, recordings and downloaded texts before you share a replay.
-  Claude Code's docs list ways to reduce this, such as deny rules for credential files
+  OpenCode database (and in the hook events). The dashboard therefore **masks obvious
+  secrets** in everything it shows and serves (Agent Timeline, Agent Inspector, diffs, full
+  text and downloads, Agent Pulse, live events): well-known token formats (Anthropic,
+  OpenAI, GitHub, GitLab, AWS, Google, Slack, Stripe, npm, Hugging Face, JWTs, private key
+  blocks, `Bearer` headers, passwords in URLs) and values of keys named like `*_TOKEN`,
+  `*_SECRET`, `*PASSWORD`, `*API_KEY` in `.env` lines, JSON, YAML and code. They show as
+  `••••••••`, and the session header says how many values were masked. The transcripts
+  themselves are never changed. This is a heuristic that catches the obvious cases, not
+  every secret, so still check screenshots, recordings and downloaded texts before you
+  share a replay. To see the raw values, start with `--no-mask-secrets` (or
+  `AGENT_DASHBOARD_MASK_SECRETS=0`). Claude Code's docs list ways to reduce this at the
+  source, such as deny rules for credential files
   ([plaintext storage](https://code.claude.com/docs/en/claude-directory#plaintext-storage)).
 - Transcripts and hook payloads contain your prompts, tool inputs and outputs
   (file contents, command output). They never leave your machine: the server binds to
