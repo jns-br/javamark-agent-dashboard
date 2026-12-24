@@ -1,7 +1,8 @@
 /**
  * Codex rollouts are append-only JSONL. response_item contains model messages
  * and paired calls/results. event_msg mirrors many of those items, but also
- * carries usage snapshots, interruptions and turn timing.
+ * carries usage snapshots, interruptions, turn timing and the individual
+ * commands and patches run inside an exec call.
  */
 import path from "node:path";
 import { capValue, toolResultText, type ParsedTranscript, type ParseOptions } from "../claude/parser";
@@ -59,7 +60,10 @@ function toolOutput(p: Obj) {
   // Older shell calls and apply_patch wrap the output and exit code in JSON.
   const value = typeof p.output === "string" && p.output.startsWith("{") ? decode(p.output) : p.output;
   const data = obj(value);
-  const text = str(data.output) ?? toolResultText(p.output);
+  const output = Array.isArray(p.output)
+    ? p.output.map((b) => obj(b).type === "input_text" ? { type: "text", text: b.text } : b)
+    : p.output;
+  const text = str(data.output) ?? toolResultText(output);
   const code = obj(data.metadata).exit_code ?? data.exit_code ??
     /^(?:Process exited with code|Exit code:)\s*(-?\d+)/im.exec(text)?.[1];
   const failed = code != null ? Number(code) !== 0 : data.success === false || Boolean(data.error) ||
@@ -70,30 +74,60 @@ function toolOutput(p: Obj) {
 
 type Change = Pick<FileChangeEvent, "path" | "operation" | "linesAdded" | "linesRemoved" | "diff" | "truncated">;
 
+const resolveFile = (file: string, cwd?: string) =>
+  !cwd || path.isAbsolute(file) || /^[A-Za-z]:[\\/]/.test(file) ? file : path.join(cwd, file);
+
+function addDiffLine(change: Change, line: string, limit: number) {
+  if (line.startsWith("+")) change.linesAdded = (change.linesAdded ?? 0) + 1;
+  if (line.startsWith("-")) change.linesRemoved = (change.linesRemoved ?? 0) + 1;
+  if (change.truncated) return;
+  const diff = change.diff ? change.diff + "\n" + line : line;
+  if (diff.length > limit) change.truncated = true;
+  change.diff = diff.slice(0, limit);
+}
+
 /** Split before capping the input so even the last file of a large patch is counted. */
 function patchChanges(patch: string, cwd: string | undefined, limit: number): Change[] {
   const changes: Change[] = [];
   let change: Change | undefined;
-  const resolve = (file: string) => !cwd || path.isAbsolute(file) || /^[A-Za-z]:[\\/]/.test(file) ? file : path.join(cwd, file);
   for (const line of patch.split(/\r?\n/)) {
     const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
     if (header) {
       change = {
-        path: resolve(header[2]),
+        path: resolveFile(header[2], cwd),
         operation: header[1] === "Add" ? "create" : header[1] === "Delete" ? "delete" : "edit",
       };
       if (change.operation !== "delete") change.linesAdded = change.linesRemoved = 0;
       changes.push(change);
     } else if (change && line.startsWith("*** Move to: ")) {
-      change.path = resolve(line.slice("*** Move to: ".length));
+      change.path = resolveFile(line.slice("*** Move to: ".length), cwd);
     } else if (change && /^[+\- @]/.test(line)) {
-      if (line.startsWith("+")) change.linesAdded = (change.linesAdded ?? 0) + 1;
-      if (line.startsWith("-")) change.linesRemoved = (change.linesRemoved ?? 0) + 1;
-      if (change.truncated) continue;
-      const diff = change.diff ? change.diff + "\n" + line : line;
-      if (diff.length > limit) change.truncated = true;
-      change.diff = diff.slice(0, limit);
+      addDiffLine(change, line, limit);
     }
+  }
+  return changes;
+}
+
+/** FileChange items already have per-file content or unified diff hunks. */
+function itemChanges(files: Obj, cwd: string | undefined, limit: number): Change[] {
+  const changes: Change[] = [];
+  for (const [file, value] of Object.entries(files)) {
+    const data = obj(value);
+    const path = resolveFile(str(data.move_path) || file, cwd);
+    if (data.type === "delete") {
+      changes.push({ path, operation: "delete" });
+      continue;
+    }
+    if (data.type !== "add" && data.type !== "update") continue;
+    const added = data.type === "add";
+    const change: Change = { path, operation: added ? "create" : "edit", linesAdded: 0, linesRemoved: 0 };
+    const text = str(added ? data.content : data.unified_diff);
+    if (text) {
+      for (const line of text.replace(/\r?\n$/, "").split(/\r?\n/)) {
+        addDiffLine(change, added ? "+" + line : line, limit);
+      }
+    }
+    changes.push(change);
   }
   return changes;
 }
@@ -105,6 +139,7 @@ export class CodexParser {
   approxBytes = 0;
   private readonly transcript: Required<ParsedTranscript> = { events: [], meta: { source: "codex" }, invalidLines: 0, omittedLines: 0 };
   private readonly pending = new Map<string, Pending>();
+  private readonly toolIds = new Set<string>();
   private readonly limit: number;
   private model?: string;
   private totals = emptyUsage();
@@ -159,16 +194,25 @@ export class CodexParser {
     }
   }
 
-  private start(base: Base, p: Obj) {
-    const name = p.type === "local_shell_call" ? "local_shell" : str(p.name);
-    const toolUseId = str(p.call_id) ?? str(p.id);
-    if (!name || !toolUseId) return;
-    const input = toolInput(p);
+  private addCall(base: Base, toolUseId: string, name: string, input: unknown) {
+    if (this.toolIds.has(toolUseId)) return;
+    this.toolIds.add(toolUseId);
     const hit = { cut: false };
     const call: ToolCallEvent = { ...base, kind: "tool_call", toolUseId, name, input: capValue(input, this.limit, hit) };
     if (hit.cut) call.truncated = true;
     this.approxBytes += (JSON.stringify(call.input)?.length ?? 0) * 2;
     this.push(call);
+    return call;
+  }
+
+  private start(base: Base, p: Obj) {
+    const name = p.type === "local_shell_call" ? "local_shell" : str(p.name);
+    const toolUseId = str(p.call_id) ?? str(p.id);
+    if (!name || !toolUseId) return;
+    const input = toolInput(p);
+    const call = this.addCall(base, toolUseId, name, input);
+    if (!call) return;
+    if (typeof p.id === "string") this.toolIds.add(p.id);
     const pending: Pending = { call };
     this.pending.set(toolUseId, pending);
     const args = obj(input);
@@ -206,13 +250,44 @@ export class CodexParser {
       return;
     }
     if (!changes || call.isError || !result.success) return;
+    this.pushChanges(call, changes, timestamp);
+  }
+
+  private pushChanges(call: ToolCallEvent, changes: Change[], timestamp: string) {
     changes.forEach((change, i) => {
       this.approxBytes += (change.diff?.length ?? 0) * 2;
       this.push({
         ...change, id: call.id + ":file:" + i, sessionId: call.sessionId, source: "codex",
-        agentId: call.agentId, timestamp, kind: "file_change", toolUseId: id,
+        agentId: call.agentId, timestamp, kind: "file_change", toolUseId: call.toolUseId,
       });
     });
+  }
+
+  // Nested executions have their own IDs and may finish after the outer exec
+  // returns. Direct tool calls can also be mirrored here with the same ID.
+  private completedItem(base: Base, item: Obj) {
+    const id = str(item.id);
+    if (!id || (item.type !== "CommandExecution" && item.type !== "FileChange")) return;
+    const command = item.type === "CommandExecution";
+    const files = obj(item.changes);
+    const input = command ? { command: item.command, cwd: item.cwd } : { files: Object.keys(files) };
+    const call = this.addCall(base, id, command ? "exec_command" : "apply_patch", input);
+    if (!call) return;
+    call.completedAt = base.timestamp;
+    call.isError = item.status !== "completed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+    if (command) {
+      const duration = obj(item.duration);
+      const ms = Math.round(count(duration.secs) * 1000 + count(duration.nanos) / 1e6);
+      const start = new Date(Date.parse(base.timestamp) - ms);
+      if (typeof duration.secs === "number" && Number.isFinite(start.getTime())) {
+        call.timestamp = start.toISOString();
+        call.durationMs = ms;
+      }
+      call.output = this.cap(call, str(item.aggregated_output) ?? "");
+    } else {
+      call.output = this.cap(call, [str(item.stdout), str(item.stderr)].filter(Boolean).join("\n"));
+      if (!call.isError) this.pushChanges(call, itemChanges(files, this.transcript.meta.cwd, this.limit), base.timestamp);
+    }
   }
 
   addOversized(head: string, tail: string, bytes: number, offset: number) {
@@ -225,6 +300,7 @@ export class CodexParser {
     if (type.endsWith("_output")) return this.finish(timestamp, { call_id, output: note }, bytes);
     const name = /"name"\s*:\s*"([^"]+)"/.exec(head)?.[1];
     if (!name) return;
+    this.toolIds.add(call_id);
     const call: ToolCallEvent = {
       ...this.base(timestamp, offset), kind: "tool_call", name, toolUseId: call_id, input: { note },
       truncated: true, omittedBytes: bytes, omittedField: "input",
@@ -276,6 +352,8 @@ export class CodexParser {
       return;
     }
     switch (p.type) {
+      case "item_completed":
+        return this.completedItem(base, obj(p.item));
       case "token_count": {
         const info = obj(p.info);
         return this.usage(base, info.total_token_usage, info.last_token_usage);

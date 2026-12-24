@@ -5,6 +5,7 @@ import { readLines } from "../claude/lines";
 import { limits } from "../limits";
 
 export function codexSessionsDir() {
+  if (/^(0|false|off|no)$/i.test(process.env.AGENT_DASHBOARD_CODEX ?? "")) return;
   const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
   return process.env.CODEX_SESSIONS_DIR || path.join(home, "sessions");
 }
@@ -49,7 +50,8 @@ async function header(file: string, stamp: string): Promise<Header | undefined> 
 
 /** Read only Codex rollout files in the sessions directory and its YYYY/MM/DD tree. */
 export async function listCodexTranscripts(): Promise<CodexTranscript[]> {
-  if (/^(0|false|off|no)$/i.test(process.env.AGENT_DASHBOARD_CODEX ?? "")) return [];
+  const rootDir = codexSessionsDir();
+  if (!rootDir) return [];
   const files = new Map<string, { file: string; parent?: string; mtimeMs: number; size: number }>();
   async function visit(dir: string, depth: number) {
     const entries = await fs.readdir(/*turbopackIgnore: true*/ dir, { withFileTypes: true }).catch(() => []);
@@ -70,7 +72,7 @@ export async function listCodexTranscripts(): Promise<CodexTranscript[]> {
       }
     }
   }
-  await visit(codexSessionsDir(), 0);
+  await visit(rootDir, 0);
 
   const roots = new Map<string, CodexTranscript>();
   for (const [id, file] of files) {

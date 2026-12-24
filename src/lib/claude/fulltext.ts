@@ -12,7 +12,7 @@ import { readLines } from "./lines";
 import { stripSystemReminders, toolResultText } from "./parser";
 import { isValidSessionId, transcriptFile } from "./store";
 import { getOpenCodeSession, isOpenCodeSessionId } from "../opencode/store";
-import { isCodexSessionId } from "../codex/store";
+import { codexSessionsDir, isCodexSessionId } from "../codex/store";
 import { codexText } from "../codex/fulltext";
 import { fieldOf, FULLTEXT_FIELDS, type FullTextField } from "../fulltext-ref";
 
@@ -134,11 +134,15 @@ const recent = new Map<string, string>();
 const RECENT_CHARS = 8 * 1024 * 1024;
 
 export async function loadFullText(req: FullTextRequest): Promise<FullTextResult> {
-  const key = `${req.sessionId}|${req.agentId ?? ""}|${req.eventId}|${req.field}`;
+  // Codex event IDs are byte offsets, only meaningful within the selected rollout.
+  const codex = isCodexSessionId(req.sessionId);
+  const dir = codex ? codexSessionsDir() : "";
+  if (dir === undefined) return { status: "not_found" };
+  const key = `${dir}|${req.sessionId}|${req.agentId ?? ""}|${req.eventId}|${req.field}`;
   const hit = recent.get(key);
   if (hit !== undefined) return { status: "ok", text: hit };
-  if (isOpenCodeSessionId(req.sessionId) || isCodexSessionId(req.sessionId)) {
-    const r = isCodexSessionId(req.sessionId) ? await codexText(req) : await openCodeText(req);
+  if (isOpenCodeSessionId(req.sessionId) || codex) {
+    const r = codex ? await codexText(req) : await openCodeText(req);
     if (r.status === "ok") remember(key, r.text);
     return r;
   }

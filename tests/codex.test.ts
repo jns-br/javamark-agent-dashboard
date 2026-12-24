@@ -1,13 +1,16 @@
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET as openStream } from "@/app/api/stream/route";
 import { loadFullText } from "@/lib/claude/fulltext";
 import { sessionsFor } from "@/lib/claude/project-filter";
 import { getSession, listSessions, transcriptFingerprints } from "@/lib/claude/store";
 import { buildFlowGraph } from "@/lib/graph";
 import { analyzeSession } from "@/lib/insights";
 import { agentLabel, totalTokens } from "@/lib/format";
+import { publish } from "@/lib/live/bus";
 
 const id = "01951351-10b1-713a-9fd0-59510cc8a786";
 const sessionId = `codex-${id}`;
@@ -17,6 +20,7 @@ const row = (s: number, type: string, payload: unknown) =>
   JSON.stringify({ timestamp: new Date(Date.UTC(2026, 0, 1, 10, 0, s)).toISOString(), type, payload }) + "\n";
 const item = (s: number, payload: unknown) => row(s, "response_item", payload);
 const event = (s: number, payload: unknown) => row(s, "event_msg", payload);
+const completed = (s: number, item: unknown) => event(s, { type: "item_completed", item });
 const msg = (s: number, role: string, text: string) =>
   item(s, { type: "message", role, content: [{ type: role === "assistant" ? "output_text" : "input_text", text }] });
 const call = (s: number, call_id: string, name: string, args: unknown) =>
@@ -41,6 +45,77 @@ afterEach(() => {
 });
 
 describe("Codex rollouts", () => {
+  it("announces only matching new rollouts immediately after opening a project stream", async () => {
+    const request = new NextRequest("http://localhost/api/stream?project=shop", { signal: AbortSignal.timeout(1000) });
+    const reader = (await openStream(request)).body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      expect((await reader.read()).value).toContain("event: hello");
+      writeFileSync(path.join(path.dirname(file), "rollout-other.jsonl"), row(0, "session_meta", { id: "other", cwd: "/dev/blog" }));
+      writeFileSync(file, header + prompt);
+      publish({ type: "session-updated", sessionId: "codex-other" });
+      publish({ type: "session-updated", sessionId });
+      expect(await reader.read()).toMatchObject({ value: expect.stringContaining(`"sessionId":"${sessionId}"`) });
+    } finally {
+      await reader.cancel();
+    }
+  });
+
+  it("recognizes tests inside a completed Codex command", async () => {
+    vi.stubEnv("AGENT_DASHBOARD_MAX_TEXT_KB", "1");
+    const output = "1 failed, 4 passed in 1.2s\n" + "x".repeat(2000);
+    writeFileSync(file, header + prompt + completed(4, {
+      type: "CommandExecution", id: "exec-test", command: ["/bin/zsh", "-lc", "pytest -q"],
+      status: "failed", exit_code: 1, duration: { secs: 1, nanos: 250000000 },
+      aggregated_output: output,
+    }));
+    const { events, summary } = (await getSession(sessionId))!;
+    expect(summary.toolUsage.exec_command).toMatchObject({ count: 1, errors: 1, totalDurationMs: 1250 });
+    expect(analyzeSession(events).tests.last).toMatchObject({ runner: "pytest", status: "fail", passed: 4, failed: 1 });
+    const test = events.find((e) => e.kind === "tool_call")!;
+    expect(test).toMatchObject({ timestamp: "2026-01-01T10:00:02.750Z", completedAt: "2026-01-01T10:00:04.000Z", truncated: true });
+    expect(await loadFullText({ sessionId, eventId: test.id, field: "output" })).toEqual({ status: "ok", text: output });
+  });
+
+  it("shows files from completed Codex changes", async () => {
+    writeFileSync(file, header + prompt + completed(4, {
+      type: "FileChange", id: "exec-edit", status: "completed",
+      changes: {
+        "/dev/shop/a": { type: "add", content: "hello\n" },
+        "b": { type: "update", unified_diff: "@@ -1 +1 @@\n-old\n+new\n", move_path: "c" },
+        "d": { type: "delete" },
+      },
+    }) + completed(5, { type: "FileChange", id: "exec-bad", status: "failed", changes: { "e": { type: "delete" } } }));
+    const { events, summary } = (await getSession(sessionId))!;
+    expect(summary.filesChanged).toEqual(["/dev/shop/a", "/dev/shop/c", "/dev/shop/d"]);
+    expect(summary.toolUsage.apply_patch).toMatchObject({ count: 2, errors: 1 });
+    expect(events.filter((e) => e.kind === "file_change")).toMatchObject([
+      { operation: "create", linesAdded: 1, diff: "+hello" },
+      { operation: "edit", linesAdded: 1, linesRemoved: 1, diff: "@@ -1 +1 @@\n-old\n+new" },
+      { operation: "delete" },
+    ]);
+  });
+
+  it("keeps nested commands distinct from exec and ignores mirrored tool IDs across appends", async () => {
+    const command = {
+      type: "CommandExecution", id: "exec-inner", command: ["zsh", "-lc", "npm test"], status: "completed",
+      exit_code: 0, aggregated_output: "Tests  8 passed (8)",
+    };
+    writeFileSync(file, header + prompt +
+      item(2, { type: "custom_tool_call", name: "exec", call_id: "wrapper", input: "runTests()" }) +
+      completed(3, command) +
+      item(4, { type: "custom_tool_call_output", call_id: "wrapper", output: [
+        { type: "input_text", text: "Script completed" }, { type: "input_text", text: "Tests  8 passed (8)" },
+      ] }) + call(5, "direct", "exec_command", { cmd: "npm test" }) + result(6, "direct", "Tests  8 passed (8)"));
+    expect((await getSession(sessionId))!.summary.toolCallCount).toBe(3);
+    appendFileSync(file, completed(7, command) + completed(8, { ...command, id: "direct" }));
+    const { events, summary } = (await getSession(sessionId))!;
+    expect(summary.toolCallCount).toBe(3);
+    expect(events.find((e) => e.kind === "tool_call" && e.name === "exec")).toMatchObject({
+      output: "Script completed\nTests  8 passed (8)",
+    });
+    expect(analyzeSession(events).tests.runs.map((r) => r.status)).toEqual(["pass", "pass"]);
+  });
+
   it("lists projects, ignores injected context and counts mirrored messages and token snapshots once", async () => {
     const usage = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10, reasoning_output_tokens: 6 };
     const snapshot = event(2, { type: "token_count", info: { total_token_usage: usage, last_token_usage: usage } });
@@ -149,9 +224,15 @@ describe("Codex rollouts", () => {
     writeFileSync(path.join(home, "history.jsonl"), row(0, "session_meta", { id: "other" }));
     expect(await listSessions()).toHaveLength(1);
     expect(await getSession("codex-../history")).toBeUndefined();
+    const request = { sessionId, eventId: `main:${Buffer.byteLength(header)}`, field: "text" } as const;
+    expect(await loadFullText(request)).toEqual({ status: "ok", text: "Fix the tests" });
+    writeFileSync(file, header + msg(1, "user", "Other folder"));
+    vi.stubEnv("CODEX_SESSIONS_DIR", undefined);
+    expect(await loadFullText(request)).toEqual({ status: "ok", text: "Other folder" });
     vi.stubEnv("AGENT_DASHBOARD_CODEX", "0");
     expect(await listSessions()).toEqual([]);
     expect(await getSession(sessionId)).toBeUndefined();
+    expect(await loadFullText(request)).toEqual({ status: "not_found" });
     expect((await transcriptFingerprints()).size).toBe(0);
   });
 });
