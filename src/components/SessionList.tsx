@@ -47,7 +47,9 @@ export function SessionList({
               {showAgent && (
                 <span
                   className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                    s.source === "opencode" ? "bg-teal-500/15 text-teal-300" : "bg-orange-500/15 text-orange-300"
+                    s.source === "codex" ? "bg-sky-500/15 text-sky-300"
+                    : s.source === "opencode" ? "bg-teal-500/15 text-teal-300"
+                    : "bg-orange-500/15 text-orange-300"
                   }`}
                 >
                   {agentLabel(s.source)}
@@ -84,8 +86,9 @@ export function SessionList({
         <div className="space-y-2 p-4 text-sm text-zinc-400">
           <p className="font-medium text-zinc-200">No sessions yet.</p>
           <p>
-            Run Claude Code or OpenCode in any project. Sessions from{" "}
-            <code className="font-mono text-xs">~/.claude/projects</code> and{" "}
+            Run Claude Code, Codex or OpenCode in any project. Sessions from{" "}
+            <code className="font-mono text-xs">~/.claude/projects</code>,{" "}
+            <code className="font-mono text-xs">~/.codex/sessions</code> and{" "}
             <code className="font-mono text-xs">~/.local/share/opencode</code> show up here automatically.
           </p>
           <p>For Claude Code, install the plugin to stream tool calls live while the agent works.</p>
