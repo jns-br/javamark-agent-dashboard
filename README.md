@@ -176,7 +176,9 @@ the version with `npm version <x.y.z> --no-git-tag-version` (it also updates
   Replies are shown as formatted Markdown; prompts without their technical envelope
   (**Original message** has the raw text).
 - **Active time:** pauses of two minutes or more don't count, so a session left open
-  overnight shows the time the agent worked. The total is next to it.
+  overnight shows the time the agent worked. The total is next to it. Forked Codex
+  sessions measure both times from their own start, while retaining copied history
+  in replay.
 - **Agent Health:** spots where a session got stuck, for Claude Code, Codex and OpenCode:
   - *Possible loops:* the same tool with the same input (key order ignored) three
     times, or twice in a row, with no file change in between. A file change resets

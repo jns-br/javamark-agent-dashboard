@@ -165,7 +165,7 @@ export interface SessionSummary {
   agentVersion?: string;
   startedAt?: string;
   endedAt?: string;
-  /** Wall-clock time between first and last event. */
+  /** Wall-clock time from session start to last event (excluding inherited Codex history). */
   durationMs?: number;
   /** Time the agent worked: the duration without idle gaps, or its own per-turn durations if higher. */
   activeDurationMs?: number;

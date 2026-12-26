@@ -149,6 +149,7 @@ export class CodexParser {
   private readonly pending = new Map<string, Pending>();
   private readonly toolIds = new Set<string>();
   private readonly limit: number;
+  private sawSessionMeta = false;
   private model?: string;
   private totals = emptyUsage();
   private previous?: { kind: string; text: string; origin: string };
@@ -331,6 +332,10 @@ export class CodexParser {
     const p = obj(record.payload);
     const { meta } = this.transcript;
     if (record.type === "session_meta") {
+      // A fork can copy its parent's headers after its own first header.
+      // Keep the rollout's identity, including across incremental reads.
+      if (this.sawSessionMeta) return;
+      this.sawSessionMeta = true;
       const start = str(p.timestamp) ?? str(record.timestamp);
       if (start && Number.isFinite(Date.parse(start))) meta.startedAt = start;
       meta.cwd = str(p.cwd);
@@ -339,7 +344,11 @@ export class CodexParser {
       return;
     }
     if (record.type === "turn_context") {
-      meta.cwd ??= str(p.cwd);
+      // Historical turn contexts must not supply a missing fork cwd.
+      const contextAt = str(record.timestamp);
+      if (!meta.startedAt || !contextAt || Date.parse(contextAt) >= Date.parse(meta.startedAt)) {
+        meta.cwd ??= str(p.cwd);
+      }
       this.model = str(p.model) ?? this.model;
       return;
     }

@@ -49,6 +49,59 @@ afterEach(() => {
 });
 
 describe("Codex rollouts", () => {
+  const parentHeader = row(-172800, "session_meta", {
+    id: "parent", cwd: "/dev/parent", cli_version: "0.160.0", git: { branch: "main" },
+  });
+  const forkSummary = {
+    id: sessionId, cwd: "/dev/shop", gitBranch: "fix", agentVersion: "0.172.0",
+    startedAt: "2026-01-01T10:00:00.000Z",
+  };
+
+  it.each([false, true])("keeps fork metadata and duration (copied events: %s)", async (copiedEvents) => {
+    const history = copiedEvents ? msg(-172799, "user", "Parent prompt") : "";
+    writeFileSync(file, header + parentHeader + history + prompt + msg(120, "assistant", "Fixed"));
+    const expected = { ...forkSummary, endedAt: "2026-01-01T10:02:00.000Z", durationMs: 120000 };
+    // Exercise the lightweight sidebar reader before the full replay reader.
+    expect((await listSessions())[0]).toMatchObject(expected);
+    expect((await sessionsFor("shop")).sessions).toHaveLength(1);
+    expect((await sessionsFor("parent")).sessions).toHaveLength(0);
+    const { summary, events } = (await getSession(sessionId))!;
+    expect(summary).toMatchObject(expected);
+    expect(events.find((e) => e.kind === "session_start")).toMatchObject({
+      timestamp: forkSummary.startedAt, cwd: forkSummary.cwd,
+      gitBranch: forkSummary.gitBranch, agentVersion: forkSummary.agentVersion,
+    });
+    if (copiedEvents) {
+      expect(events).toContainEqual(expect.objectContaining({ kind: "user_prompt", text: "Parent prompt" }));
+    }
+  });
+
+  it("does not fill missing fork metadata from its parent", async () => {
+    writeFileSync(file, row(0, "session_meta", { id }) + parentHeader +
+      row(-172799, "turn_context", { cwd: "/dev/parent" }) +
+      row(1, "turn_context", { cwd: "/dev/shop" }) + prompt);
+    expect((await getSession(sessionId))!.summary).toMatchObject({
+      cwd: "/dev/shop", gitBranch: undefined, agentVersion: undefined,
+    });
+  });
+
+  it("preserves the first header across incremental reads", async () => {
+    writeFileSync(file, header + prompt);
+    expect((await getSession(sessionId))!.summary).toMatchObject(forkSummary);
+    appendFileSync(file, parentHeader + msg(120, "assistant", "Fixed"));
+    expect((await getSession(sessionId))!.summary).toMatchObject({ ...forkSummary, durationMs: 120000 });
+    expect((await listSessions())[0]).toMatchObject(forkSummary);
+  });
+
+  it("does not count copied turn durations as active time for the fork", async () => {
+    writeFileSync(file, header + parentHeader +
+      event(-172799, { type: "task_complete", duration_ms: 10800000 }) +
+      prompt + msg(240, "assistant", "Fixed"));
+    const { summary, events } = (await getSession(sessionId))!;
+    expect(summary).toMatchObject({ ...forkSummary, durationMs: 240000, activeDurationMs: 1000 });
+    expect(events).toContainEqual(expect.objectContaining({ kind: "system", subtype: "turn_duration", durationMs: 10800000 }));
+  });
+
   it("announces only matching new rollouts immediately after opening a project stream", async () => {
     const request = new NextRequest("http://localhost/api/stream?project=shop", { signal: AbortSignal.timeout(1000) });
     const reader = (await openStream(request)).body!.pipeThrough(new TextDecoderStream()).getReader();
