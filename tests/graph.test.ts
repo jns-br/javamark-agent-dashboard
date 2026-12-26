@@ -14,6 +14,14 @@ const graph = buildFlowGraph(session.events, "/tmp/demo");
 const node = (id: string) => graph.nodes.find((n) => n.id === id);
 
 describe("buildFlowGraph", () => {
+  it("keeps a spawn_agent call visible when there is no corresponding subagent", () => {
+    const tool: SessionEvent = {
+      source: "opencode", sessionId: "ses_example", kind: "tool_call", id: "tool", name: "spawn_agent",
+      toolUseId: "a", input: {}, output: "done", timestamp: "2026-01-01T10:00:00Z",
+    };
+    expect(buildFlowGraph([tool]).eventNodes?.[tool.id]).toBeDefined();
+  });
+
   it("creates prompt → agent nodes per turn", () => {
     expect(graph.nodes.filter((n) => n.kind === "prompt")).toHaveLength(2);
     expect(graph.edges.some((e) => e.source === "prompt:1" && e.target === "agent:1")).toBe(true);

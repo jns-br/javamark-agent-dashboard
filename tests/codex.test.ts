@@ -33,6 +33,14 @@ const call = (s: number, call_id: string, name: string, args: unknown) =>
 const result = (s: number, call_id: string, output: string) => item(s, { type: "function_call_output", call_id, output });
 const header = row(0, "session_meta", { id, cwd: "/dev/shop", cli_version: "0.172.0", git: { branch: "fix" } });
 const prompt = msg(1, "user", "Fix the tests");
+const childHeader = (s: number, child: string, parent: string) => row(s, "session_meta", {
+  id: child, cwd: "/dev/shop", source: { subagent: { thread_spawn: { parent_thread_id: parent } } },
+});
+const sibling = (name: string, text: string) => writeFileSync(path.join(path.dirname(file), "rollout-" + name + ".jsonl"), text);
+const failed = (id: string) => ({
+  id, type: "CommandExecution", status: "failed", command: ["bash", "-lc", "pytest"],
+  exit_code: 1, aggregated_output: "1 failed, 4 passed in 1.2s",
+});
 
 beforeEach(() => {
   home = mkdtempSync(path.join(os.tmpdir(), "codex-dashboard-"));
@@ -198,6 +206,34 @@ describe("Codex rollouts", () => {
     const tool = s.events.find((e) => e.kind === "tool_call")!;
     expect(tool).toMatchObject({ omittedField: "output", toolUseId: "a13c" });
     expect(await loadFullText({ sessionId, eventId: tool.id, field: "output" })).toMatchObject({ status: "oversized" });
+  });
+
+  it("uses SubAgentActivity to bind two children that report in reverse order", async () => {
+    const spawn = (s: number, task_name: string) =>
+      call(s, task_name, "spawn_agent", { task_name, message: "work" }) +
+      completed(s, { type: "SubAgentActivity", id: task_name, kind: "started",
+        agent_thread_id: "thread-" + task_name, agent_path: "/root/" + task_name }) +
+      result(s, task_name, JSON.stringify({ task_name: "/root/" + task_name }));
+    writeFileSync(file, header + prompt + spawn(2, "one") + spawn(3, "two"));
+    sibling("two", childHeader(3, "thread-two", id) + completed(4, failed("two-tests")));
+    sibling("one", childHeader(2, "thread-one", id) + call(5, "one-read", "exec_command", { cmd: "cat README.md" }));
+    const { events } = (await getSession(sessionId))!;
+    expect(subagentNames(events).get("thread-two")?.name).toBe("two");
+    const graph = buildFlowGraph(events);
+    expect(graph.nodes.find((n) => n.label === "Tests")?.parent).toBe("subagent:two");
+  });
+
+  it("keeps a grandchild's failed tests on its own graph branch", async () => {
+    writeFileSync(file, header + prompt + call(2, "a", "spawn_agent", { agent_type: "worker" }) + result(3, "a", '{"agent_id":"one"}'));
+    sibling("one", childHeader(3, "one", id) + call(4, "b", "spawn_agent", { agent_type: "reviewer" }) + result(5, "b", '{"agent_id":"two"}'));
+    sibling("two", childHeader(5, "two", "one") + completed(6, failed("grandchild-tests")));
+    const s = (await getSession(sessionId))!;
+    expect(s.summary.subagentCount).toBe(2);
+    expect(analyzeSession(s.events).tests.last?.status).toBe("fail");
+    const graph = buildFlowGraph(s.events);
+    expect(graph.nodes.find((n) => n.label === "Tests")?.parent).toBe("subagent:b");
+    expect(graph.nodes.find((n) => n.id === "subagent:b")?.parent).toBe("subagent:a");
+    expect(subagentNames(s.events).get("two")?.name).toBe("reviewer");
   });
 
   it.each([false, true])("announces matching rollouts immediately (header already known: %s)", async (known) => {

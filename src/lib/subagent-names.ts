@@ -1,4 +1,4 @@
-import type { SessionEvent } from "./schema";
+import type { SessionEvent, SubagentEvent } from "./schema";
 
 export interface SubagentRef {
   name: string;
@@ -6,24 +6,29 @@ export interface SubagentRef {
   startEventId: string;
 }
 
-/**
- * Use the recorded child id when available. Otherwise, as in the graph, match
- * the earliest subagent started before the first event.
- */
+/** Only suppress a tool call when a subagent event actually represents it. */
+export function subagentCalls(events: SessionEvent[]) {
+  return new Set(events.filter((e) => e.kind === "subagent").map((e) => e.toolUseId));
+}
+
+/** Match explicit thread IDs first. Older logs only provide spawn order. */
+export function subagentStarts(events: SessionEvent[]) {
+  const starts = new Map<string, SubagentEvent>();
+  const open: SubagentEvent[] = [];
+  for (const e of events) {
+    if (e.kind === "subagent" && e.childId) starts.set(e.childId, e);
+  }
+  for (const e of events) {
+    if (e.agentId && !starts.has(e.agentId) && open.length) starts.set(e.agentId, open.shift()!);
+    if (e.kind === "subagent" && !e.childId) open.push(e);
+  }
+  return starts;
+}
+
 export function subagentNames(events: SessionEvent[]): Map<string, SubagentRef> {
   const names = new Map<string, SubagentRef>();
-  const open: { at: number; ref: SubagentRef }[] = [];
-  for (const e of events) {
-    const at = Date.parse(e.timestamp);
-    if (e.kind === "subagent" && !e.agentId) {
-      const ref = { name: e.subagentType ?? "subagent", startEventId: e.id };
-      if (e.childId) names.set(e.childId, ref);
-      else open.push({ at, ref });
-    } else if (e.agentId && !names.has(e.agentId)) {
-      const i = Math.max(0, open.findIndex((s) => s.at <= at));
-      const sub = open.splice(i, 1)[0];
-      if (sub) names.set(e.agentId, sub.ref);
-    }
+  for (const [agentId, e] of subagentStarts(events)) {
+    names.set(agentId, { name: e.subagentType ?? "subagent", startEventId: e.id });
   }
   return names;
 }

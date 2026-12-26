@@ -152,12 +152,13 @@ export function codexOffset(eventId: string, agentId?: string) {
 }
 
 type Base = Pick<SessionEvent, "id" | "sessionId" | "timestamp" | "agentId" | "source">;
-type Pending = { call: ToolCallEvent; index: number; changes?: Change[]; sub?: SubagentEvent; subIndex?: number };
+type Pending = { call: ToolCallEvent; index: number; changes?: Change[] };
 
 export class CodexParser {
   approxBytes = 0;
   private readonly transcript: Required<ParsedTranscript> = { events: [], meta: { source: "codex" }, invalidLines: 0, omittedLines: 0 };
   private readonly pending = new Map<string, Pending>();
+  private readonly spawns = new Map<string, number>();
   private readonly toolIds = new Set<string>();
   private readonly limit: number;
   private sawSessionMeta = false;
@@ -244,14 +245,22 @@ export class CodexParser {
     }
     if (name === "spawn_agent") {
       const sub: SubagentEvent = {
-        ...base, id: base.id + ":subagent", kind: "subagent", toolUseId, subagentType: str(args.agent_type),
+        ...base, id: base.id + ":subagent", kind: "subagent", toolUseId,
+        subagentType: str(args.agent_type) ?? str(args.task_name),
       };
       const prompt = str(args.message) ?? blocks(args.items);
       if (prompt) sub.prompt = this.cap(sub, prompt);
-      pending.sub = sub;
-      pending.subIndex = this.transcript.events.length;
+      this.spawns.set(toolUseId, this.transcript.events.length);
       this.push(sub);
     }
+  }
+
+  private linkChild(id: string, childId: string) {
+    const index = this.spawns.get(id);
+    if (index === undefined) return;
+    const sub = this.transcript.events[index];
+    if (sub.kind === "subagent") this.transcript.events[index] = { ...sub, childId };
+    this.spawns.delete(id);
   }
 
   private finish(timestamp: string, p: Obj, omittedBytes?: number) {
@@ -259,7 +268,7 @@ export class CodexParser {
     const pending = id && this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
-    const { changes, sub, subIndex } = pending;
+    const { changes } = pending;
     // Older session snapshots and the secret masker reuse events by identity.
     // Publish a new object for a result that arrived on a later poll.
     const call = { ...pending.call };
@@ -269,9 +278,7 @@ export class CodexParser {
     call.completedAt = timestamp;
     call.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(call.timestamp));
     call.isError = result.failed;
-    if (sub && subIndex !== undefined && result.childId) {
-      this.transcript.events[subIndex] = { ...sub, childId: result.childId };
-    }
+    if (result.childId) this.linkChild(id, result.childId);
     if (omittedBytes) {
       call.truncated = true;
       call.omittedField = "output";
@@ -296,6 +303,11 @@ export class CodexParser {
   // returns. Direct tool calls can also be mirrored here with the same ID.
   private completedItem(base: Base, item: Obj) {
     const id = str(item.id);
+    // Recent spawn results only contain task_name. The activity item carries
+    // the thread ID and can arrive before or after the function output.
+    if (id && item.type === "SubAgentActivity" && item.kind === "started" && typeof item.agent_thread_id === "string") {
+      return this.linkChild(id, item.agent_thread_id);
+    }
     if (!id || (item.type !== "CommandExecution" && item.type !== "FileChange")) return;
     const command = item.type === "CommandExecution";
     const files = obj(item.changes);
