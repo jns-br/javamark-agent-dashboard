@@ -23,7 +23,7 @@ export async function codexText(req: FullTextRequest): Promise<FullTextResult> {
       if (!callId && line.offset !== start) return missing;
       if (callId) {
         const raw = line.oversized ? line.head + line.tail : line.text;
-        if (!raw.includes("_call_output") || !raw.includes(callId)) continue;
+        if (!parser.matchesResult(callId, raw)) continue;
       }
       if (line.oversized) parser.addOversized(line.head, line.tail, line.bytes, line.offset);
       else parser.addLine(line.text, line.offset);

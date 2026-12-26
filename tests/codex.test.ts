@@ -196,16 +196,20 @@ describe("Codex rollouts", () => {
     expect(await response.text()).toBe(raw.trimEnd());
   });
 
-  it("keeps a placeholder for an oversized nested command", async () => {
+  it.each([false, true])("locates oversized command output (previously yielded: %s)", async (yielded) => {
     vi.stubEnv("AGENT_DASHBOARD_MAX_LINE_MB", "0.001");
-    writeFileSync(file, header + prompt + completed(4, {
+    const prefix = header + prompt + (yielded ? call(2, "a13c", "exec_command", { cmd: "pwd" }) +
+      result(3, "a13c", "Process running with session ID 45\nOutput:\n...") : "");
+    writeFileSync(file, prefix + completed(4, {
       type: "CommandExecution", id: "a13c", command: ["bash", "-lc", "pwd"], aggregated_output: "x".repeat(100000),
     }));
     const s = (await getSession(sessionId))!;
     expect(s.summary.omittedLines).toBe(1);
     const tool = s.events.find((e) => e.kind === "tool_call")!;
     expect(tool).toMatchObject({ omittedField: "output", toolUseId: "a13c" });
-    expect(await loadFullText({ sessionId, eventId: tool.id, field: "output" })).toMatchObject({ status: "oversized" });
+    expect(await loadFullText({ sessionId, eventId: tool.id, field: "output" })).toMatchObject({
+      status: "oversized", offset: Buffer.byteLength(prefix),
+    });
   });
 
   it("uses SubAgentActivity to bind two children that report in reverse order", async () => {
@@ -234,6 +238,47 @@ describe("Codex rollouts", () => {
     expect(graph.nodes.find((n) => n.label === "Tests")?.parent).toBe("subagent:b");
     expect(graph.nodes.find((n) => n.id === "subagent:b")?.parent).toBe("subagent:a");
     expect(subagentNames(s.events).get("two")?.name).toBe("reviewer");
+  });
+
+  it("preserves literal argv boundaries for a non-shell executable", async () => {
+    writeFileSync(file, header + prompt + completed(2, {
+      type: "CommandExecution", id: "literal", command: ["echo", "message > bogus.txt"], status: "completed", exit_code: 0,
+    }));
+    expect((await getSession(sessionId))!.summary.filesChanged).toEqual([]);
+  });
+
+  it("tracks successful IDE MCP edits", async () => {
+    writeFileSync(file, header + prompt + call(2, "a", "mcp__jetbrains__replace_text_in_file", {
+      pathInProject: "file.ts", oldText: "a", newText: "b",
+    }) + result(3, "a", "ok") + call(4, "b", "mcp__jetbrains__create_new_file", {
+      pathInProject: "failed.ts", text: "ignored",
+    }) + result(5, "b", "Error: cannot create file"));
+    expect((await getSession(sessionId))!.summary.filesChanged).toEqual(["/dev/shop/file.ts"]);
+  });
+
+  it("retains a runner verdict printed after the display cap", async () => {
+    writeFileSync(file, header + prompt + completed(2, {
+      ...failed("pipe"), command: ["bash", "-lc", "pytest | tee log"], exit_code: 0, status: "completed",
+      aggregated_output: "x".repeat(35000) + "\n1 failed, 4 passed in 1.1s\n",
+    }));
+    expect(analyzeSession((await getSession(sessionId))!.events).tests.last?.status).toBe("fail");
+  });
+
+  it.each(["item", "poll"])("waits for the final test result after yielding (%s)", async (source) => {
+    writeFileSync(file, header + prompt + call(2, "a", "exec_command", { cmd: "pytest" }) +
+      result(3, "a", "Process running with session ID 45\nOutput:\n..."));
+    const before = (await getSession(sessionId))!;
+    expect(analyzeSession(before.events).tests.runs[0]?.status).toBe("running");
+    const output = "Process exited with code 1\nOutput:\n1 failed, 4 passed in 7s";
+    appendFileSync(file, call(4, "b", "write_stdin", { session_id: 45, chars: "" }) +
+      (source === "item" ? completed(10, failed("a")) : "") + result(11, "b", output));
+    const { events, summary } = (await getSession(sessionId))!;
+    expect(analyzeSession(events).tests.runs.map((r) => r.status)).toEqual(["fail"]);
+    expect(summary.toolUsage.exec_command).toMatchObject({ count: 1, errors: 1, totalDurationMs: source === "item" ? 8000 : 9000 });
+    const test = events.find((e) => e.kind === "tool_call" && e.toolUseId === "a")!;
+    expect(await loadFullText({ sessionId, eventId: test.id, field: "output" })).toEqual({
+      status: "ok", text: source === "item" ? failed("a").aggregated_output : output,
+    });
   });
 
   it.each([false, true])("announces matching rollouts immediately (header already known: %s)", async (known) => {

@@ -7,9 +7,11 @@
 import { hash } from "node:crypto";
 import path from "node:path";
 import { shortenedText } from "../limits";
+import { ideFileChanges } from "../claude/ide-tools";
 import { capValue, toolResultText, type ParsedTranscript, type ParseOptions } from "../claude/parser";
 import { emptyUsage, type FileChangeEvent, type SessionEvent, type SubagentEvent, type ToolCallEvent } from "../schema";
 import { SHELL_TOOLS, shellCommand, shellFileChanges } from "../shell-files";
+import { detectTestCommand, parseTestOutput } from "../test-runs";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => v && typeof v === "object" && !Array.isArray(v) ? v as Obj : {};
@@ -70,9 +72,11 @@ function toolOutput(p: Obj) {
   const code = obj(data.metadata).exit_code ?? data.exit_code ??
     /^(?:Process exited with code|Exit code:)\s*(-?\d+)/im.exec(text)?.[1];
   const failed = code != null ? Number(code) !== 0 : data.success === false || Boolean(data.error) ||
+    data.isError === true || data.is_error === true ||
     /^(?:apply_patch (?:verification )?failed|Failed to (?:apply|read file|write file)|unsupported (?:custom tool |tool )?call|execution error|exec_command failed|aborted by user|Error:)/i.test(text);
   const success = Number(code) === 0 || data.success === true || /^(?:Success\. Updated the following files|Done!?$|ok$)/im.test(text);
-  return { text, failed, success, childId: str(data.agent_id) };
+  const processId = code == null ? /^Process running with session ID (\d+)/im.exec(text)?.[1] : undefined;
+  return { text, failed, success, childId: str(data.agent_id), processId, exited: code != null };
 }
 
 type Change = Pick<FileChangeEvent, "path" | "operation" | "linesAdded" | "linesRemoved" | "diff" | "truncated" | "via">;
@@ -152,12 +156,13 @@ export function codexOffset(eventId: string, agentId?: string) {
 }
 
 type Base = Pick<SessionEvent, "id" | "sessionId" | "timestamp" | "agentId" | "source">;
-type Pending = { call: ToolCallEvent; index: number; changes?: Change[] };
+type Pending = { call: ToolCallEvent; index: number; changes?: Change[]; itemId?: string; processId?: string };
 
 export class CodexParser {
   approxBytes = 0;
   private readonly transcript: Required<ParsedTranscript> = { events: [], meta: { source: "codex" }, invalidLines: 0, omittedLines: 0 };
   private readonly pending = new Map<string, Pending>();
+  private readonly running = new Map<string, Pending>();
   private readonly spawns = new Map<string, number>();
   private readonly toolIds = new Set<string>();
   private readonly limit: number;
@@ -234,14 +239,20 @@ export class CodexParser {
     const call = this.addCall(base, toolUseId, name, input);
     if (!call) return;
     if (typeof p.id === "string") this.toolIds.add(p.id);
-    const pending: Pending = { call, index: this.transcript.events.length - 1 };
+    const pending: Pending = { call, index: this.transcript.events.length - 1, itemId: str(p.id) };
     this.pending.set(toolUseId, pending);
+    if (pending.itemId) this.pending.set(pending.itemId, pending);
     const args = obj(input);
     if (name === "apply_patch") {
       const patch = str(args.input) ?? str(args.patch) ?? str(input);
       if (patch) pending.changes = patchChanges(patch, this.transcript.meta.cwd, this.limit);
     } else if (SHELL_TOOLS.has(name)) {
       pending.changes = commandChanges(args, this.transcript.meta.cwd);
+    } else if (name.startsWith("mcp__")) {
+      pending.changes = ideFileChanges(name, input, this.transcript.meta.cwd).map((change) => {
+        if (!change.diff || change.diff.length <= this.limit) return change;
+        return { ...change, diff: change.diff.slice(0, this.limit), truncated: true };
+      });
     }
     if (name === "spawn_agent") {
       const sub: SubagentEvent = {
@@ -263,18 +274,45 @@ export class CodexParser {
     this.spawns.delete(id);
   }
 
+  private setOutput(call: ToolCallEvent, text: string) {
+    if (text.length > this.limit && SHELL_TOOLS.has(call.name) && detectTestCommand(shellCommand(call.input) ?? "")) {
+      call.testOutcome = parseTestOutput(text);
+    }
+    call.output = this.cap(call, text);
+  }
+
   private finish(timestamp: string, p: Obj, omittedBytes?: number) {
     const id = str(p.call_id);
     const pending = id && this.pending.get(id);
     if (!pending) return;
+    const result = toolOutput(p);
+    // exec_command can yield while the process keeps running. The terminal
+    // result arrives as a CommandExecution or a subsequent write_stdin poll.
+    if (pending.call.name === "exec_command" && result.processId) {
+      pending.processId = result.processId;
+      this.running.set(result.processId, pending);
+      return;
+    }
+    if (pending.call.name === "write_stdin" && result.exited) {
+      const command = this.running.get(String(obj(pending.call.input).session_id));
+      if (command) this.complete(command, timestamp, result);
+    }
+    this.complete(pending, timestamp, result, omittedBytes);
+  }
+
+  private complete(pending: Pending, timestamp: string, result: {
+    text: string; failed: boolean; success: boolean; childId?: string;
+  }, omittedBytes?: number) {
+    const id = pending.call.toolUseId;
     this.pending.delete(id);
+    if (pending.itemId) this.pending.delete(pending.itemId);
+    if (pending.processId) this.running.delete(pending.processId);
     const { changes } = pending;
     // Older session snapshots and the secret masker reuse events by identity.
     // Publish a new object for a result that arrived on a later poll.
     const call = { ...pending.call };
     this.transcript.events[pending.index] = call;
-    const result = toolOutput(p);
-    call.output = this.cap(call, result.text);
+    this.setOutput(call, result.text);
     call.completedAt = timestamp;
     call.durationMs = Math.max(0, Date.parse(timestamp) - Date.parse(call.timestamp));
     call.isError = result.failed;
@@ -285,8 +323,19 @@ export class CodexParser {
       call.omittedBytes = omittedBytes;
       return;
     }
-    if (!changes || call.isError || !result.success) return;
+    if (!changes || call.isError || (!result.success && !call.name.startsWith("mcp__"))) return;
     this.pushChanges(call, changes, timestamp);
+  }
+
+  /** Limit on-demand output reads to records that can complete this call. */
+  matchesResult(id: string, raw: string) {
+    const pending = this.pending.get(id);
+    if (!pending) return false;
+    const matchesId = raw.includes(id) || (!!pending.itemId && raw.includes(pending.itemId));
+    if (raw.includes("_call_output")) return matchesId || !!pending.processId;
+    if (!pending.processId) return false;
+    return (matchesId && raw.includes("CommandExecution")) ||
+      (raw.includes("write_stdin") && raw.includes(pending.processId));
   }
 
   private pushChanges(call: ToolCallEvent, changes: Change[], timestamp: string) {
@@ -310,12 +359,17 @@ export class CodexParser {
     }
     if (!id || (item.type !== "CommandExecution" && item.type !== "FileChange")) return;
     const command = item.type === "CommandExecution";
+    const failed = item.status !== "completed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+    const direct = this.pending.get(id);
+    if (command && direct?.processId) {
+      return this.complete(direct, base.timestamp, { text: str(item.aggregated_output) ?? "", failed, success: !failed });
+    }
     const files = obj(item.changes);
     const input = command ? { command: item.command, cwd: item.cwd } : { files: Object.keys(files) };
     const call = this.addCall(base, id, command ? "exec_command" : "apply_patch", input);
     if (!call) return;
     call.completedAt = base.timestamp;
-    call.isError = item.status !== "completed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+    call.isError = failed;
     if (command) {
       const duration = obj(item.duration);
       const ms = Math.round(count(duration.secs) * 1000 + count(duration.nanos) / 1e6);
@@ -324,7 +378,7 @@ export class CodexParser {
         call.timestamp = start.toISOString();
         call.durationMs = ms;
       }
-      call.output = this.cap(call, str(item.aggregated_output) ?? "");
+      this.setOutput(call, str(item.aggregated_output) ?? "");
       if (!call.isError) this.pushChanges(call, commandChanges(item, this.transcript.meta.cwd), base.timestamp);
     } else {
       call.output = this.cap(call, [str(item.stdout), str(item.stderr)].filter(Boolean).join("\n"));
@@ -346,6 +400,9 @@ export class CodexParser {
       const kind = /"type"\s*:\s*"(CommandExecution|FileChange)"/.exec(item)?.[1];
       const id = /"id"\s*:\s*"([^"]+)"/.exec(item)?.[1];
       if (!kind || !id) return;
+      if (kind === "CommandExecution" && this.pending.get(id)?.processId) {
+        return this.finish(timestamp, { call_id: id, output: note }, bytes);
+      }
       const name = kind === "CommandExecution" ? "exec_command" : "apply_patch";
       const call = this.addCall(this.base(timestamp, offset), id, name, { note });
       if (call) {

@@ -14,7 +14,7 @@
  * Detection works on the shared event schema, so all agent
  * sessions are treated alike. Everything here is a heuristic.
  */
-import type { FileChangeEvent, SessionEvent, ToolCallEvent } from "./schema";
+import type { FileChangeEvent, SessionEvent, TestOutcome, ToolCallEvent } from "./schema";
 import { SHELL_TOOLS, shellCommand } from "./shell-files";
 
 /** "unknown": exit code 0, but no runner summary that says how the tests went. */
@@ -120,16 +120,10 @@ function exitCodeIsFromLaterCommand(command: string): boolean {
   return last >= 0 && last < statements.length - 1;
 }
 
-interface Outcome {
-  status?: "pass" | "fail";
-  passed?: number;
-  failed?: number;
-}
-
 const num = (s: string | undefined) => (s === undefined ? undefined : Number(s));
 
 /** Reads pass/fail and counts from common test runner summaries. */
-export function parseTestOutput(output: string): Outcome {
+export function parseTestOutput(output: string): TestOutcome {
   // Strip ANSI colors.
   const text = output.replace(/\u001b\[[0-9;]*m/g, "");
   let m: RegExpMatchArray | null;
@@ -210,7 +204,7 @@ export function classifyTestRun(e: ToolCallEvent, sessionStart = 0): TestRun | u
     at: Date.parse(e.timestamp) - sessionStart,
   };
   if (e.output === undefined) return run;
-  const parsed = parseTestOutput(e.output);
+  const parsed = e.testOutcome ?? parseTestOutput(e.output);
   // A non-zero exit code wins, unless the summary is green and the code comes from a
   // later command (`mvn verify; lsof -i :8080`). A summary can still turn an exit-0 run red
   // (e.g. `npm test | tail` hides the exit code). Exit 0 without a summary is unknown,
