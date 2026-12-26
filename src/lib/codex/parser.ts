@@ -4,7 +4,9 @@
  * carries usage snapshots, interruptions, turn timing and the individual
  * commands and patches run inside an exec call.
  */
+import { hash } from "node:crypto";
 import path from "node:path";
+import { shortenedText } from "../limits";
 import { capValue, toolResultText, type ParsedTranscript, type ParseOptions } from "../claude/parser";
 import { emptyUsage, type FileChangeEvent, type SessionEvent, type SubagentEvent, type ToolCallEvent } from "../schema";
 import { SHELL_TOOLS, shellCommand, shellFileChanges } from "../shell-files";
@@ -140,6 +142,15 @@ function itemChanges(files: Obj, cwd: string | undefined, limit: number): Change
   return changes;
 }
 
+const eventPrefix = (agentId?: string) => (agentId ?? "main") + ":";
+
+export function codexOffset(eventId: string, agentId?: string) {
+  const prefix = eventPrefix(agentId);
+  if (!eventId.startsWith(prefix)) return;
+  const match = /^(\d+)(?::subagent)?$/.exec(eventId.slice(prefix.length));
+  if (match && Number.isSafeInteger(Number(match[1]))) return Number(match[1]);
+}
+
 type Base = Pick<SessionEvent, "id" | "sessionId" | "timestamp" | "agentId" | "source">;
 type Pending = { call: ToolCallEvent; index: number; changes?: Change[]; sub?: SubagentEvent; subIndex?: number };
 
@@ -152,7 +163,7 @@ export class CodexParser {
   private sawSessionMeta = false;
   private model?: string;
   private totals = emptyUsage();
-  private previous?: { kind: string; text: string; origin: string };
+  private previous?: { kind: MessageKind; digest: string; origin: string };
 
   constructor(private readonly opts: ParseOptions & { sessionId: string }) {
     this.limit = opts.textLimit ?? 32 * 1024;
@@ -171,13 +182,13 @@ export class CodexParser {
     this.approxBytes += Math.min(text.length, this.limit) * 2;
     if (text.length <= this.limit) return text;
     e.truncated = true;
-    return text.slice(0, this.limit) + "\n… (more characters not loaded)";
+    return shortenedText(text, this.limit);
   }
 
   private base(timestamp: string, offset: number): Base {
     const { sessionId, agentId } = this.opts;
     // Offsets remain stable across appends and also locate uncapped text on demand.
-    return { id: `${agentId ?? "main"}:${offset}`, sessionId, agentId, timestamp, source: "codex" };
+    return { id: eventPrefix(agentId) + offset, sessionId, agentId, timestamp, source: "codex" };
   }
 
   private usage(base: Base, total: unknown, last: unknown) {
@@ -314,8 +325,27 @@ export class CodexParser {
     const type = /"type"\s*:\s*"((?:function|custom_tool)_call(?:_output)?)"/.exec(head)?.[1];
     const timestamp = /"timestamp"\s*:\s*"([^"]+)"/.exec(head)?.[1];
     const call_id = /"call_id"\s*:\s*"([^"]+)"/.exec(head + tail)?.[1];
-    if (!timestamp || !type || !call_id) return;
+    if (!timestamp) return;
     const note = `(not loaded: transcript line of ${bytes} bytes exceeds the line limit)`;
+    // A nested command or patch is a single item, with no separate call line.
+    const nested = /"item"\s*:\s*\{/.exec(head);
+    if (nested && /"type"\s*:\s*"item_completed"/.test(head)) {
+      const item = head.slice(nested.index) + tail;
+      const kind = /"type"\s*:\s*"(CommandExecution|FileChange)"/.exec(item)?.[1];
+      const id = /"id"\s*:\s*"([^"]+)"/.exec(item)?.[1];
+      if (!kind || !id) return;
+      const name = kind === "CommandExecution" ? "exec_command" : "apply_patch";
+      const call = this.addCall(this.base(timestamp, offset), id, name, { note });
+      if (call) {
+        call.completedAt = timestamp;
+        call.output = note;
+        call.omittedField = "output";
+        call.omittedBytes = bytes;
+        call.truncated = true;
+      }
+      return;
+    }
+    if (!type || !call_id) return;
     if (type.endsWith("_output")) return this.finish(timestamp, { call_id, output: note }, bytes);
     const name = /"name"\s*:\s*"([^"]+)"/.exec(head)?.[1];
     if (!name) return;
@@ -370,8 +400,11 @@ export class CodexParser {
       const text = m.text;
       const prev = this.previous;
       this.previous = undefined;
-      if (prev?.kind === m.kind && prev.origin !== record.type && prev.text === text.slice(0, this.limit)) return;
-      this.previous = { kind: m.kind, origin: record.type, text: text.slice(0, this.limit) };
+      // The sidebar and replay use different caps. Compare the entire message
+      // without retaining a potentially multi-megabyte string between polls.
+      const digest = hash("sha256", text);
+      if (prev?.kind === m.kind && prev.origin !== record.type && prev.digest === digest) return;
+      this.previous = { kind: m.kind, origin: record.type, digest };
       const e: Extract<SessionEvent, { kind: MessageKind }> = { ...base, kind: m.kind, text: "" };
       if (e.kind === "assistant_message") e.model = this.model;
       e.text = this.cap(e, text);

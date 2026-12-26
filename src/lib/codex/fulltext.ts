@@ -1,27 +1,28 @@
 import type { FullTextRequest, FullTextResult } from "../claude/fulltext";
-import { readLines } from "../claude/lines";
+import { byteAt, readLines } from "../claude/lines";
 import { fieldOf } from "../fulltext-ref";
 import { limits } from "../limits";
-import { CodexParser } from "./parser";
-import { listCodexTranscripts } from "./store";
+import { CodexParser, codexOffset } from "./parser";
+import { findCodexTranscript } from "./store";
 
 /** Replay only the requested line and, for tool output, its matching result. */
 export async function codexText(req: FullTextRequest): Promise<FullTextResult> {
   const missing = { status: "not_found" } as const;
-  const [agent, start] = req.eventId.split(":");
-  if (agent !== (req.agentId ?? "main") || !/^\d+$/.test(start)) return missing;
-  const t = (await listCodexTranscripts()).find((f) => f.sessionId === req.sessionId);
+  const start = codexOffset(req.eventId, req.agentId);
+  if (start === undefined) return missing;
+  const t = await findCodexTranscript(req.sessionId);
   const file = req.agentId ? t?.subs.find((s) => s.agentId === req.agentId)?.file : t?.file;
   if (!file) return missing;
 
   const parser = new CodexParser({ sessionId: req.sessionId, agentId: req.agentId, textLimit: Infinity });
   let callId: string | undefined;
   try {
-    for await (const line of readLines(file, limits().maxLineBytes)) {
-      if (line.offset < Number(start)) continue;
-      if (!callId && line.offset !== Number(start)) return missing;
+    // The caller supplies the offset. Only seek to the beginning of a record.
+    if (start && await byteAt(file, start - 1) !== 0x0a) return missing;
+    for await (const line of readLines(file, limits().maxLineBytes, start)) {
+      if (!callId && line.offset !== start) return missing;
       if (callId) {
-        const raw = line.oversized ? line.head : line.text;
+        const raw = line.oversized ? line.head + line.tail : line.text;
         if (!raw.includes("_call_output") || !raw.includes(callId)) continue;
       }
       if (line.oversized) parser.addOversized(line.head, line.tail, line.bytes, line.offset);

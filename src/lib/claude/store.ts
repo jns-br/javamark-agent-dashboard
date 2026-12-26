@@ -8,8 +8,8 @@ import { preferGitShellChanges } from "../live/hooks";
 import type { ParsedSession, SessionActivity, SessionSummary } from "../schema";
 import { maskSession, maskSummary } from "../secrets";
 import { CodexParser } from "../codex/parser";
-import { isCodexSessionId, listCodexTranscripts, type CodexTranscript } from "../codex/store";
-import { readLines } from "./lines";
+import { findCodexTranscript, isCodexSessionId, listCodexTranscripts, type CodexTranscript } from "../codex/store";
+import { byteAt, readLines } from "./lines";
 import { getOpenCodeSession, isOpenCodeSessionId, listOpenCodeSessions, openCodeFingerprints } from "../opencode/store";
 import {
   assembleSession,
@@ -70,7 +70,7 @@ export async function listTranscriptFiles(root = projectsDir()): Promise<ClaudeT
   return out;
 }
 
-interface SubagentFile {
+export interface SubagentFile {
   agentId: string;
   file: string;
   fingerprint: string;
@@ -110,17 +110,6 @@ interface Tail {
   lastByte?: number;
   /** File identity (inode); a new file under the same name starts over. */
   ino?: number;
-}
-
-async function byteAt(file: string, pos: number): Promise<number | undefined> {
-  const fh = await fs.open(/*turbopackIgnore: true*/ file, "r");
-  try {
-    const buf = Buffer.alloc(1);
-    const { bytesRead } = await fh.read(buf, 0, 1, pos);
-    return bytesRead ? buf[0] : undefined;
-  } finally {
-    await fh.close();
-  }
 }
 
 /** Brings `tail` up to the end of `file` (or starts a new one); never reads the file whole. */
@@ -342,7 +331,7 @@ export async function getSession(id: string): Promise<(ParsedSession & SessionAc
 async function getRawSession(id: string): Promise<(ParsedSession & SessionActivity) | undefined> {
   if (!isValidSessionId(id)) return undefined;
   if (isCodexSessionId(id)) {
-    const t = (await listCodexTranscripts()).find((f) => f.sessionId === id);
+    const t = await findCodexTranscript(id);
     if (t) return { ...(await load(t)), ...activity([t.mtimeMs]) };
   }
   if (isOpenCodeSessionId(id)) {

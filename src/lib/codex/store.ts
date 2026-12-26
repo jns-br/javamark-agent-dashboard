@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readLines } from "../claude/lines";
+import type { SubagentFile } from "../claude/store";
 import { limits } from "../limits";
 
 export function codexSessionsDir() {
@@ -18,7 +19,11 @@ export interface CodexTranscript {
   file: string;
   mtimeMs: number;
   size: number;
-  subs: { agentId: string; file: string; fingerprint: string }[];
+  subs: SubagentFile[];
+}
+
+export async function findCodexTranscript(sessionId: string) {
+  return (await listCodexTranscripts()).find((f) => f.sessionId === sessionId);
 }
 
 interface Header {

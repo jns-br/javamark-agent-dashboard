@@ -30,3 +30,9 @@ export function limits(): Limits {
 
 /** Text limit for the session list: just enough for titles. */
 export const SUMMARY_TEXT_CHARS = 400;
+
+/** Display marker used by the timeline and inspector to offer full text. */
+export function shortenedText(text: string, limit: number) {
+  const missing = (text.length - limit).toLocaleString("en-US");
+  return text.slice(0, limit) + "\n… (" + missing + " more characters not loaded)";
+}

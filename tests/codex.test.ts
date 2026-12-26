@@ -159,14 +159,58 @@ describe("Codex rollouts", () => {
     expect.soft(JSON.stringify(pulseOf(s))).not.toContain(marker);
   });
 
-  it("announces only matching new rollouts immediately after opening a project stream", async () => {
+  it("does not deduplicate distinct prompts based on the summary text cap", async () => {
+    const text = "Any changes? ".repeat(40);
+    writeFileSync(file, header + event(1, { type: "user_message", message: text + " A" }) + msg(2, "user", text + " B"));
+    const summary = (await listSessions())[0];
+    expect((await getSession(sessionId))!.summary.userPromptCount).toBe(2);
+    expect(summary.userPromptCount).toBe(2);
+  });
+
+  it("returns every array entry in the full input", async () => {
+    const args = { list: Array.from({ length: 501 }, (_, n) => n) };
+    writeFileSync(file, header + prompt + call(2, "a", "run", args));
+    const e = (await getSession(sessionId))!.events.find((e) => e.kind === "tool_call")!;
+    expect(e.truncated).toBe(true);
+    const r = await loadFullText({ sessionId, eventId: e.id, field: "input" });
+    expect(r.status === "ok" && JSON.parse(r.text).list.length).toBe(501);
+  });
+
+  it("downloads a skipped result whose call_id follows output", async () => {
+    vi.stubEnv("AGENT_DASHBOARD_MAX_LINE_MB", "0.001");
+    const raw = item(3, { type: "function_call_output", output: "x".repeat(100000), call_id: "a12b" });
+    writeFileSync(file, header + prompt + call(2, "a12b", "exec_command", { cmd: "cat settings" }) + raw);
+    const tool = (await getSession(sessionId))!.events.find((e) => e.kind === "tool_call")!;
+    expect(tool.omittedField).toBe("output");
+    const request = new Request("http://localhost/api/sessions/" + sessionId + "/text?field=output&raw=1&event=" + tool.id);
+    const response = await getText(request, { params: Promise.resolve({ id: sessionId }) });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(raw.trimEnd());
+  });
+
+  it("keeps a placeholder for an oversized nested command", async () => {
+    vi.stubEnv("AGENT_DASHBOARD_MAX_LINE_MB", "0.001");
+    writeFileSync(file, header + prompt + completed(4, {
+      type: "CommandExecution", id: "a13c", command: ["bash", "-lc", "pwd"], aggregated_output: "x".repeat(100000),
+    }));
+    const s = (await getSession(sessionId))!;
+    expect(s.summary.omittedLines).toBe(1);
+    const tool = s.events.find((e) => e.kind === "tool_call")!;
+    expect(tool).toMatchObject({ omittedField: "output", toolUseId: "a13c" });
+    expect(await loadFullText({ sessionId, eventId: tool.id, field: "output" })).toMatchObject({ status: "oversized" });
+  });
+
+  it.each([false, true])("announces matching rollouts immediately (header already known: %s)", async (known) => {
+    const initial = row(0, "session_meta", { id });
+    if (known) writeFileSync(file, initial);
     const request = new NextRequest("http://localhost/api/stream?project=shop", { signal: AbortSignal.timeout(1000) });
     const reader = (await openStream(request)).body!.pipeThrough(new TextDecoderStream()).getReader();
     try {
       expect((await reader.read()).value).toContain("event: hello");
       writeFileSync(path.join(path.dirname(file), "rollout-other.jsonl"), row(0, "session_meta", { id: "other", cwd: "/dev/blog" }));
-      writeFileSync(file, header + prompt);
-      publish({ type: "session-updated", sessionId: "codex-other" });
+      if (known) appendFileSync(file, row(1, "turn_context", { cwd: "/dev/shop" }) + prompt);
+      else writeFileSync(file, header + prompt);
+      if (!known) publish({ type: "session-updated", sessionId: "codex-other" });
       publish({ type: "session-updated", sessionId });
       expect(await reader.read()).toMatchObject({ value: expect.stringContaining(`"sessionId":"${sessionId}"`) });
     } finally {
